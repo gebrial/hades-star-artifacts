@@ -1,5 +1,7 @@
-const SHELL_CACHE = "hs-artifacts-shell-v1";
-const SHARE_CACHE = "hs-shared-files";
+const SHELL_CACHE_PREFIX = "hs-artifacts-shell-";
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v2`;
+const SHARE_CACHE = "hs-artifacts-shared-v1";
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 
 const SHELL_ASSETS = [
   "./",
@@ -25,7 +27,8 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== SHELL_CACHE && k !== SHARE_CACHE)
+            // Only prune older versions of THIS app's caches (never touch other apps on the same origin)
+            .filter((k) => (k.startsWith(SHELL_CACHE_PREFIX) && k !== SHELL_CACHE) || k === "hs-shared-files")
             .map((k) => caches.delete(k))
         )
       )
@@ -33,40 +36,76 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+function inferImageMime(file) {
+  if (file.type && file.type.startsWith("image/")) return file.type;
+  const name = (file.name || "").toLowerCase();
+  if (name.endsWith(".png")) return "image/png";
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+  if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".bmp")) return "image/bmp";
+  return null;
+}
+
 async function handleShareTarget(request) {
+  const scopeUrl = self.registration.scope;
   try {
     const formData = await request.formData();
-    const files = formData.getAll("screenshots").filter((item) => item instanceof File && item.size > 0);
-    const cache = await caches.open(SHARE_CACHE);
-    // Clear any leftover shared items from an abandoned previous share
-    const oldKeys = await cache.keys();
-    await Promise.all(oldKeys.map((k) => cache.delete(k)));
+    const candidates = formData.getAll("screenshots").filter((item) => item instanceof File && item.size > 0);
+    const valid = [];
+    for (const f of candidates) {
+      const mime = inferImageMime(f);
+      if (mime || IMAGE_EXT_RE.test(f.name || "")) {
+        valid.push({ file: f, mime: mime || "image/png" });
+      }
+    }
 
-    const stamp = Date.now();
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      const safeName = encodeURIComponent(f.name || `shared_${i + 1}.png`);
-      const key = new URL(`./shared-item/${stamp}_${i}`, self.registration.scope).href;
+    if (!valid.length) {
+      return Response.redirect(new URL("./?share_error=no_images", scopeUrl).href, 303);
+    }
+
+    const batchId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const cache = await caches.open(SHARE_CACHE);
+
+    // Prune abandoned shared batches older than 1 hour without touching concurrent active shares
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    const existingKeys = await cache.keys();
+    await Promise.all(
+      existingKeys.map(async (req) => {
+        const m = /\/shared-item\/(\d+)_/.exec(req.url);
+        if (m && Number(m[1]) < cutoff) {
+          await cache.delete(req);
+        }
+      })
+    );
+
+    for (let i = 0; i < valid.length; i++) {
+      const { file, mime } = valid[i];
+      const safeName = encodeURIComponent(file.name || `shared_${i + 1}.png`);
+      const key = new URL(`./shared-item/${batchId}/${i}`, scopeUrl).href;
       await cache.put(
         key,
-        new Response(f, {
+        new Response(file, {
           headers: {
-            "Content-Type": f.type || "image/png",
+            "Content-Type": mime,
             "X-Shared-Filename": safeName,
           },
         })
       );
     }
+
+    return Response.redirect(new URL(`./?share_batch=${encodeURIComponent(batchId)}`, scopeUrl).href, 303);
   } catch (err) {
     console.warn("Share target handling failed:", err);
+    return Response.redirect(new URL("./?share_error=failed", scopeUrl).href, 303);
   }
-  const redirectUrl = new URL("./?shared=1", self.registration.scope).href;
-  return Response.redirect(redirectUrl, 303);
 }
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+
+  const scopePath = new URL(self.registration.scope).pathname;
+  if (!url.pathname.startsWith(scopePath)) return;
 
   // Handle Android Web Share Target POSTs
   const sharePath = new URL("./share-target", self.registration.scope).pathname;
@@ -77,13 +116,16 @@ self.addEventListener("fetch", (event) => {
 
   if (event.request.method !== "GET") return;
 
-  // Network-first for same-origin GETs: always fresh when online, works offline via cache
+  // Never cache transient share-item URLs or query-string variants into SHELL_CACHE
+  if (url.pathname.includes("/shared-item/")) return;
+
+  // Network-first for in-scope GETs: always fresh when online, works offline via cache
   event.respondWith(
     fetch(event.request)
       .then((resp) => {
         if (resp && resp.ok && resp.type === "basic") {
           const clone = resp.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone));
+          event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone)));
         }
         return resp;
       })

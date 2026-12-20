@@ -98,13 +98,17 @@ def main() -> int:
         icon_file = f"{icon}.png"
         expected_icons.add(icon_file)
         dest = icons_dir / icon_file
-        tmp_dest = icons_dir / f".{icon_file}.tmp"
+        tmp_path: Path | None = None
         try:
+            import tempfile
             data = fetch_bytes(f"src/img/game/Modules/{icon_file}")
-            tmp_dest.write_bytes(data)
-            tmp_dest.replace(dest)
+            with tempfile.NamedTemporaryFile(dir=icons_dir, prefix=f".{icon_file}.", suffix=".tmp", delete=False) as tf:
+                tf.write(data)
+                tmp_path = Path(tf.name)
+            tmp_path.replace(dest)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            tmp_dest.unlink(missing_ok=True)
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             if dest.is_file() and dest.stat().st_size > 0:
                 print(f"  Download/write failed for {name} ({icon_file}): {exc} — keeping cached copy.")
             else:

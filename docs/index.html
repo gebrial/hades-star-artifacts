@@ -377,13 +377,33 @@
       installBtn.classList.add("hidden");
     });
 
-    // Consume screenshots shared via Android Web Share Target (?shared=1)
+    // Consume screenshots shared via Android Web Share Target (?share_batch=<id> or ?share_error=...)
     async function loadSharedScreenshots() {
       const params = new URLSearchParams(window.location.search);
-      if (params.get("shared") !== "1" || !("caches" in window)) return;
+      const shareError = params.get("share_error");
+      const batchId = params.get("share_batch");
+      if (!shareError && !batchId) return;
+
+      // Clean share query params from URL immediately so refreshes don't re-trigger
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("share_batch");
+      cleanUrl.searchParams.delete("share_error");
+      window.history.replaceState({}, "", cleanUrl.toString());
+
+      if (shareError) {
+        statusEl.className = "status error";
+        statusEl.textContent =
+          shareError === "no_images"
+            ? "No supported image files were found in the shared content."
+            : "Could not load shared screenshots. Please try selecting them manually.";
+        return;
+      }
+
+      if (!("caches" in window)) return;
       try {
-        const cache = await caches.open("hs-shared-files");
-        const keys = await cache.keys();
+        const cache = await caches.open("hs-artifacts-shared-v1");
+        const prefix = `/shared-item/${batchId}/`;
+        const keys = (await cache.keys()).filter((req) => new URL(req.url).pathname.includes(prefix));
         const sharedFiles = [];
         for (const req of keys) {
           const resp = await cache.match(req);
@@ -391,19 +411,21 @@
           const blob = await resp.blob();
           const rawName = resp.headers.get("X-Shared-Filename");
           const name = rawName ? decodeURIComponent(rawName) : `shared_${sharedFiles.length + 1}.png`;
-          sharedFiles.push(new File([blob], name, { type: blob.type || "image/png" }));
+          const mime = resp.headers.get("Content-Type") || blob.type || "image/png";
+          sharedFiles.push(new File([blob], name, { type: mime }));
           await cache.delete(req);
         }
-        // Clean ?shared=1 from URL so refreshing doesn't re-trigger
-        const cleanUrl = new URL(window.location.href);
-        cleanUrl.searchParams.delete("shared");
-        window.history.replaceState({}, "", cleanUrl.toString());
-        if (sharedFiles.length) {
-          addFiles(sharedFiles);
-          statusEl.textContent = `Loaded ${sharedFiles.length} shared screenshot(s) — tap Scan Artifacts!`;
+        const added = addFiles(sharedFiles);
+        if (added > 0) {
+          statusEl.className = "status";
+          statusEl.textContent = `Loaded ${added} shared screenshot(s) — tap Scan Artifacts!`;
+        } else {
+          statusEl.className = "status error";
+          statusEl.textContent = "Shared files were not recognized as supported images.";
         }
       } catch (err) {
-        console.warn("Failed to load shared screenshots:", err);
+        statusEl.className = "status error";
+        statusEl.textContent = `Failed to load shared screenshots: ${err.message}`;
       }
     }
     loadSharedScreenshots();
@@ -428,12 +450,21 @@
         statusEl.textContent = `Could not load QS icons: ${err.message}`;
       });
 
+    const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
+
     function addFiles(fileList) {
-      if (isScanning) return;
+      if (isScanning) return 0;
+      let added = 0;
       for (const f of fileList) {
-        if (f && f.type && f.type.startsWith("image/")) queuedFiles.push(f);
+        if (!f) continue;
+        const isImg = (f.type && f.type.startsWith("image/")) || IMAGE_EXT_RE.test(f.name || "");
+        if (isImg) {
+          queuedFiles.push(f);
+          added++;
+        }
       }
       renderThumbs();
+      return added;
     }
 
     function renderThumbs(updateStatus = true) {
@@ -534,6 +565,9 @@
       renderThumbs(false);
       statusEl.className = "status";
       try {
+        if (typeof Tesseract === "undefined") {
+          throw new Error("OCR engine did not load. An internet connection is required to load Tesseract.js.");
+        }
         if (!qsTemplates.length) qsTemplates = await loadQsTemplates("qs_icons");
         const results = [];
         for (let i = 0; i < batch.length; i++) {

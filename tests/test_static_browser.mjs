@@ -105,7 +105,7 @@ async function run() {
       await sleep(250);
     }
 
-    // Verify PWA manifest, icons, and active Service Worker registration
+    // Verify PWA manifest, icons, active Service Worker (with timeout), and Share Target POST -> redirect -> load
     const pwaCheck = await evalJs(`
       (async () => {
         const mResp = await fetch("./manifest.webmanifest");
@@ -118,18 +118,43 @@ async function run() {
           const r = await fetch(ic.src);
           if (!r.ok) throw new Error("icon HTTP " + r.status + " for " + ic.src);
         }
-        const reg = await navigator.serviceWorker.ready;
+        const swReady = Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((_, rej) => setTimeout(() => rej(new Error("SW ready timeout")), 8000)),
+        ]);
+        const reg = await swReady;
+        if (!reg || !reg.active) throw new Error("SW not active");
+
+        // Test Web Share Target POST -> 303 redirect to ?share_batch=<id>
+        const fd = new FormData();
+        const tinyPng = new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,248,15,4,0,9,251,3,253,167,165,244,183,0,0,0,0,73,69,78,68,174,66,96,130]);
+        fd.append("screenshots", new File([tinyPng], "shared_test.png", { type: "application/octet-stream" }));
+        const shareResp = await fetch("./share-target", { method: "POST", body: fd, redirect: "manual" });
+        const redirectLoc = shareResp.headers.get("location") || shareResp.url || "";
+        // In SW manual redirect, opaqueredirect has type='opaqueredirect' and status=0; follow it in a second check
+        const followed = await fetch("./share-target", { method: "POST", body: fd });
+        const finalUrl = new URL(followed.url);
+        const batchId = finalUrl.searchParams.get("share_batch");
+        if (!batchId) throw new Error("Share target did not redirect with share_batch: " + followed.url);
+        // Clean up the test share batch from cache
+        const sc = await caches.open("hs-artifacts-shared-v1");
+        const keys = await sc.keys();
+        const matchedKeys = keys.filter((k) => new URL(k.url).pathname.includes("/shared-item/" + batchId + "/"));
+        if (matchedKeys.length !== 1) throw new Error("Expected 1 cached shared item, got " + matchedKeys.length);
+        for (const k of keys) await sc.delete(k);
+
         return {
           name: manifest.short_name,
           shareAction: manifest.share_target.action,
-          swActive: Boolean(reg && reg.active),
+          swActive: true,
+          shareBatchVerified: true,
         };
       })()
     `);
-    if (!pwaCheck || !pwaCheck.swActive) {
-      throw new Error("PWA Service Worker failed to activate: " + JSON.stringify(pwaCheck));
+    if (!pwaCheck || !pwaCheck.swActive || !pwaCheck.shareBatchVerified) {
+      throw new Error("PWA / Share Target check failed: " + JSON.stringify(pwaCheck));
     }
-    console.log("PWA CHECK OK:", JSON.stringify(pwaCheck));
+    console.log("PWA + SHARE TARGET CHECK OK:", JSON.stringify(pwaCheck));
 
     // Attach the 3 real Android screenshots to #fileInput
     const { root } = await send("DOM.getDocument", { depth: -1 });
