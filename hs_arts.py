@@ -427,6 +427,160 @@ def extract_planet_name(boxes: Sequence[OcrBox]) -> str | None:
     return best.text
 
 
+def classify_hexagon_artifact_type(bgr_patch: np.ndarray) -> str | None:
+    """Classify artifact type from the glowing hexagon's circular mean HSV hue."""
+    if bgr_patch.size == 0:
+        return None
+    hsv = cv2.cvtColor(bgr_patch, cv2.COLOR_BGR2HSV)
+    mask = (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 120)
+    if int(mask.sum()) < 80:
+        return None
+    h_deg = hsv[:, :, 0][mask].astype(np.float32) * 2.0
+    ang = np.deg2rad(h_deg)
+    mean_deg = float(np.rad2deg(np.arctan2(np.sin(ang).mean(), np.cos(ang).mean()))) % 360.0
+    if 18.0 <= mean_deg < 70.0:
+        return "Drone"
+    if 70.0 <= mean_deg < 145.0:
+        return "Combat"
+    if 145.0 <= mean_deg < 225.0:
+        return "Shield"
+    if 225.0 <= mean_deg < 310.0:
+        return "Miner"
+    return "Weapon"
+
+
+def read_storage_card_level(img_bgr: np.ndarray, pill_x0: float, pill_y1: float, pw: float) -> int:
+    """Read the bold black level digit inside the bright mint-green square at bottom-left of a Storage card."""
+    img_h, img_w = img_bgr.shape[:2]
+    sx0 = max(0, int(round(pill_x0 - pw * 0.30)))
+    sx1 = min(img_w, int(round(pill_x0 + pw * 0.28)))
+    sy0 = max(0, int(round(pill_y1 + pw * 1.95)))
+    sy1 = min(img_h, int(round(pill_y1 + pw * 2.65)))
+    sub = img_bgr[sy0:sy1, sx0:sx1]
+    if sub.shape[0] < 12 or sub.shape[1] < 12:
+        return 0
+
+    b, g, r = sub[:, :, 0].astype(int), sub[:, :, 1].astype(int), sub[:, :, 2].astype(int)
+    mask = (g >= 185) & (b >= 145) & (r >= 120) & (g >= r + 15)
+    ys, xs = np.where(mask)
+    if len(xs) < 60:
+        return 0
+    bx0 = sx0 + int(xs.min()) + 2
+    by0 = sy0 + int(ys.min()) + 2
+    bx1 = sx0 + int(xs.max()) - 1
+    by1 = sy0 + int(ys.max()) - 1
+    if bx1 - bx0 < 8 or by1 - by0 < 8:
+        return 0
+
+    patch = img_bgr[by0:by1, bx0:bx1]
+    scaled = cv2.resize(patch, (patch.shape[1] * 3, patch.shape[0] * 3), interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(scaled, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=(210, 235, 195))
+    ocr = get_ocr_engine()
+    res, _ = ocr(padded, use_cls=False)
+    for poly, txt, _ in (res or []):
+        digits = re.sub(r"\D+", "", str(txt))
+        if digits:
+            lvl = int(digits)
+            if 1 <= lvl <= 12:
+                return lvl
+    return 0
+
+
+def parse_storage_station(
+    img_bgr: np.ndarray,
+    boxes: Sequence[OcrBox],
+    qs_templates: Sequence[QsIconTemplate],
+    *,
+    qs_threshold: float = 0.62,
+    unknown_dir: Path | None = None,
+    unknown_cache: list[tuple[str, np.ndarray, Path]] | None = None,
+) -> tuple[str | None, list[DetectedArtifact]]:
+    """Parse Artifact Storage Station card grid screenshots."""
+    img_h, img_w = img_bgr.shape[:2]
+    pill_boxes = [b for b in boxes if BOOST_PATTERN.search(b.text)]
+    pill_boxes.sort(key=lambda b: (round(b.y0 / 40), b.x0))
+
+    results: list[DetectedArtifact] = []
+    if unknown_cache is None:
+        unknown_cache = []
+
+    for pill in pill_boxes:
+        m = BOOST_PATTERN.search(pill.text)
+        boost_pct = int(m.group(1)) if m else 0
+        pw = max(float(pill.w), float(pill.h) * 2.5)
+        px0 = pill.cx - pw / 2.0
+        px1 = pill.cx + pw / 2.0
+
+        hx0 = max(0, int(round(pill.cx - pw * 0.55)))
+        hx1 = min(img_w, int(round(pill.cx + pw * 0.55)))
+        hy0 = max(0, int(round(pill.y1 + pw * 0.55)))
+        hy1 = min(img_h, int(round(pill.y1 + pw * 1.70)))
+        art_type = classify_hexagon_artifact_type(img_bgr[hy0:hy1, hx0:hx1])
+        if not art_type:
+            continue
+
+        # Check existing OCR boxes first for the level badge, then fall back to cropped badge OCR
+        level = 0
+        lx0, lx1 = px0 - pw * 0.30, px0 + pw * 0.28
+        ly0, ly1 = pill.y1 + pw * 1.95, pill.y1 + pw * 2.65
+        for ob in boxes:
+            if lx0 <= ob.cx <= lx1 and ly0 <= ob.cy <= ly1 and re.fullmatch(r"\d{1,2}", ob.text):
+                val = int(ob.text)
+                if 1 <= val <= 12:
+                    level = val
+                    break
+        if level == 0:
+            level = read_storage_card_level(img_bgr, px0, float(pill.y1), pw)
+
+        qs_polarity: str | None = None
+        qs_tech: str | None = None
+        qs_badge_bbox: tuple[int, int, int, int] | None = None
+        qs_score: float | None = None
+
+        qx0 = int(round(px1 - pw * 0.28))
+        qx1 = int(round(px1 + pw * 0.36))
+        qy0 = int(round(pill.y1 + pw * 0.04))
+        qy1 = int(round(pill.y1 + pw * 0.74))
+        found = tighten_badge_box(img_bgr, (qx0, qy0, qx1, qy1))
+        if found is not None:
+            qs_badge_bbox, qs_polarity = found
+            bx0, by0, bx1, by1 = qs_badge_bbox
+            matched_name, score = match_qs_tech(
+                img_bgr[by0:by1, bx0:bx1],
+                qs_polarity,
+                qs_templates,
+                threshold=qs_threshold,
+                artifact_type=art_type,
+            )
+            qs_score = score
+            qs_tech = matched_name or "Unknown"
+
+        card_bbox = (
+            max(0, int(round(px0 - pw * 0.30))),
+            max(0, int(round(pill.y0 - 4))),
+            min(img_w, int(round(px1 + pw * 0.30))),
+            min(img_h, int(round(pill.y1 + pw * 2.65))),
+        )
+        results.append(
+            DetectedArtifact(
+                artifact=ArtifactKey(
+                    artifact_type=art_type,
+                    level=level,
+                    boost_pct=boost_pct,
+                    qs_polarity=qs_polarity,
+                    qs_tech=qs_tech,
+                ),
+                planet="Artifact Storage Station",
+                row_bbox=card_bbox,
+                boost_bbox=(pill.x0, pill.y0, pill.x1, pill.y1),
+                qs_badge_bbox=qs_badge_bbox,
+                qs_match_score=qs_score,
+            )
+        )
+
+    return "Artifact Storage Station", results
+
+
 def parse_shipments_screenshot(
     img_bgr: np.ndarray,
     qs_templates: Sequence[QsIconTemplate],
@@ -437,6 +591,21 @@ def parse_shipments_screenshot(
 ) -> tuple[str | None, list[DetectedArtifact]]:
     """Parse all artifact rows from a Dark Nebula Shipments screenshot."""
     boxes = run_ocr(img_bgr)
+    full_upper = " ".join(b.text.upper() for b in boxes)
+    if (
+        ("STORAGE" in full_upper and "STATION" in full_upper)
+        or "STORED ARTIFACTS" in full_upper
+        or "STOREDARTIFACTS" in full_upper
+    ):
+        return parse_storage_station(
+            img_bgr,
+            boxes,
+            qs_templates,
+            qs_threshold=qs_threshold,
+            unknown_dir=unknown_dir,
+            unknown_cache=unknown_cache,
+        )
+
     planet = extract_planet_name(boxes)
 
     # 1. Anchor on every '<TYPE> ARTIFACT' line

@@ -117,6 +117,23 @@ class TestDarkNebulaScanner(unittest.TestCase):
                 ],
             )
 
+            # Artifact Storage Station: 4 stored artifacts (Shield L10 +358%, Drone L9 +258%, Combat L9 +258%, Combat L10 +358%)
+            storage = SAMPLES_DIR / "23309_storage_station.png"
+            if storage.exists():
+                pl, d4 = hs_arts.parse_shipments_screenshot(
+                    hs_arts.read_image_bgr(storage), templates, unknown_dir=unknown_dir, unknown_cache=cache
+                )
+                self.assertEqual(pl, "Artifact Storage Station")
+                self.assertEqual(
+                    [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity) for d in d4],
+                    [
+                        ("Shield", 10, 358, None),
+                        ("Drone", 9, 258, None),
+                        ("Combat", 9, 258, None),
+                        ("Combat", 10, 358, None),
+                    ],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

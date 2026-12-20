@@ -649,6 +649,273 @@ async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
   return 0;
 }
 
+function rgbToHueDeg(r, g, b) {
+  const rf = r / 255, gf = g / 255, bf = b / 255;
+  const max = Math.max(rf, gf, bf);
+  const min = Math.min(rf, gf, bf);
+  const d = max - min;
+  if (max === 0 || d === 0) return { h: 0, s: 0, v: max };
+  let h;
+  if (max === rf) h = ((gf - bf) / d) % 6;
+  else if (max === gf) h = (bf - rf) / d + 2;
+  else h = (rf - gf) / d + 4;
+  h *= 60;
+  if (h < 0) h += 360;
+  return { h, s: d / max, v: max };
+}
+
+function classifyHexagonArtifactType(ctx, imgW, imgH, x0, y0, x1, y1) {
+  const rx0 = Math.max(0, Math.min(imgW - 1, Math.round(x0)));
+  const ry0 = Math.max(0, Math.min(imgH - 1, Math.round(y0)));
+  const rx1 = Math.max(rx0 + 1, Math.min(imgW, Math.round(x1)));
+  const ry1 = Math.max(ry0 + 1, Math.min(imgH, Math.round(y1)));
+  const w = rx1 - rx0;
+  const h = ry1 - ry0;
+  if (w < 10 || h < 10) return null;
+
+  const data = ctx.getImageData(rx0, ry0, w, h).data;
+  let sinSum = 0, cosSum = 0, count = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const { h: hue, s, v } = rgbToHueDeg(data[i], data[i + 1], data[i + 2]);
+    if (s >= 0.32 && v >= 0.47) {
+      const rad = (hue * Math.PI) / 180;
+      sinSum += Math.sin(rad);
+      cosSum += Math.cos(rad);
+      count++;
+    }
+  }
+  if (count < 80) return null;
+  let meanDeg = (Math.atan2(sinSum / count, cosSum / count) * 180) / Math.PI;
+  if (meanDeg < 0) meanDeg += 360;
+
+  if (meanDeg >= 18 && meanDeg < 70) return "Drone";
+  if (meanDeg >= 70 && meanDeg < 145) return "Combat";
+  if (meanDeg >= 145 && meanDeg < 225) return "Shield";
+  if (meanDeg >= 225 && meanDeg < 310) return "Miner";
+  return "Weapon";
+}
+
+function findMintLevelSquares(ctx, imgW, imgH) {
+  // Find solid bright mint-green level squares (e.g. '10', '9') at bottom-left of Storage Station cards
+  const data = ctx.getImageData(0, 0, imgW, imgH).data;
+  const mask = new Uint8Array(imgW * imgH);
+  for (let i = 0, p = 0; i < mask.length; i++, p += 4) {
+    const r = data[p], g = data[p + 1], b = data[p + 2];
+    if (g >= 185 && b >= 145 && r >= 120 && g >= r + 15) {
+      mask[i] = 1;
+    }
+  }
+
+  const visited = new Uint8Array(imgW * imgH);
+  const squares = [];
+  const stack = [];
+  const minSide = Math.max(16, Math.round(imgW * 0.02));
+  const maxSide = Math.max(60, Math.round(imgW * 0.09));
+
+  for (let y = 0; y < imgH; y++) {
+    for (let x = 0; x < imgW; x++) {
+      const start = y * imgW + x;
+      if (!mask[start] || visited[start]) continue;
+      visited[start] = 1;
+      stack.push(start);
+      let minX = x, maxX = x, minY = y, maxY = y, area = 0;
+
+      while (stack.length) {
+        const cur = stack.pop();
+        const cx = cur % imgW;
+        const cy = (cur - cx) / imgW;
+        area++;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        if (cx > 0 && mask[cur - 1] && !visited[cur - 1]) { visited[cur - 1] = 1; stack.push(cur - 1); }
+        if (cx + 1 < imgW && mask[cur + 1] && !visited[cur + 1]) { visited[cur + 1] = 1; stack.push(cur + 1); }
+        if (cy > 0 && mask[cur - imgW] && !visited[cur - imgW]) { visited[cur - imgW] = 1; stack.push(cur - imgW); }
+        if (cy + 1 < imgH && mask[cur + imgW] && !visited[cur + imgW]) { visited[cur + imgW] = 1; stack.push(cur + imgW); }
+      }
+
+      const w = maxX - minX + 1;
+      const h = maxY - minY + 1;
+      const ratio = w / h;
+      if (w >= minSide && w <= maxSide && h >= minSide && h <= maxSide && ratio >= 0.7 && ratio <= 1.4 && area >= w * h * 0.45) {
+        squares.push({ x0: minX, y0: minY, x1: maxX + 1, y1: maxY + 1, w, h });
+      }
+    }
+  }
+
+  squares.sort((a, b) => Math.round(a.y0 / 40) - Math.round(b.y0 / 40) || a.x0 - b.x0);
+  return squares;
+}
+
+async function readStorageSquareLevel(srcCanvas, sq, worker) {
+  const bx0 = sq.x0 + 2;
+  const by0 = sq.y0 + 2;
+  const bx1 = sq.x1 - 2;
+  const by1 = sq.y1 - 2;
+  const cw = bx1 - bx0;
+  const ch = by1 - by0;
+  if (cw < 8 || ch < 8) return 0;
+
+  const scale = 3;
+  const pad = 24;
+  const crop = document.createElement("canvas");
+  crop.width = cw * scale + pad * 2;
+  crop.height = ch * scale + pad * 2;
+  const cctx = crop.getContext("2d", { willReadFrequently: true });
+  cctx.fillStyle = "#ffffff";
+  cctx.fillRect(0, 0, crop.width, crop.height);
+  cctx.imageSmoothingEnabled = true;
+  cctx.drawImage(srcCanvas, bx0, by0, cw, ch, pad, pad, cw * scale, ch * scale);
+
+  const img = cctx.getImageData(pad, pad, cw * scale, ch * scale);
+  const d = img.data;
+  // Bold black digits on bright mint (~200): stretch [60..175] -> [0..255]
+  for (let i = 0; i < d.length; i += 4) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    let v = ((g - 60) * 255) / (175 - 60);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    d[i] = d[i + 1] = d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+  cctx.putImageData(img, pad, pad);
+
+  await worker.setParameters({
+    tessedit_pageseg_mode: "8",
+    tessedit_char_whitelist: "0123456789",
+  });
+  const res = await worker.recognize(crop);
+  await worker.setParameters({
+    tessedit_pageseg_mode: "3",
+    tessedit_char_whitelist: "",
+  });
+  const txt = (res?.data?.text || "").replace(/\D+/g, "");
+  if (!txt) return 0;
+  const lvl = parseInt(txt, 10);
+  return lvl >= 1 && lvl <= 12 ? lvl : 0;
+}
+
+async function readStorageCardBoost(srcCanvas, sq, worker) {
+  const ls = (sq.w + sq.h) / 2;
+  // Interior of the '+ 358%' pill above the card (trimmed inside the mint border)
+  const x0 = Math.max(0, Math.round(sq.x0 + ls * 0.95));
+  const x1 = Math.min(srcCanvas.width, Math.round(sq.x0 + ls * 4.25));
+  const y0 = Math.max(0, Math.round(sq.y0 - ls * 8.65));
+  const y1 = Math.min(srcCanvas.height, Math.round(sq.y0 - ls * 7.65));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 16 || ch < 10) return 0;
+
+  const scale = 3;
+  const pad = 24;
+  const crop = document.createElement("canvas");
+  crop.width = cw * scale + pad * 2;
+  crop.height = ch * scale + pad * 2;
+  const cctx = crop.getContext("2d", { willReadFrequently: true });
+  cctx.fillStyle = "#ffffff";
+  cctx.fillRect(0, 0, crop.width, crop.height);
+  cctx.imageSmoothingEnabled = true;
+  cctx.drawImage(srcCanvas, x0, y0, cw, ch, pad, pad, cw * scale, ch * scale);
+
+  const img = cctx.getImageData(pad, pad, cw * scale, ch * scale);
+  const d = img.data;
+  // White text (~210) on dark pill interior (~45): invert [85..185] -> [255..0]
+  for (let i = 0; i < d.length; i += 4) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    let v = 255 - ((g - 85) * 255) / (185 - 85);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    d[i] = d[i + 1] = d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+  cctx.putImageData(img, pad, pad);
+
+  await worker.setParameters({
+    tessedit_pageseg_mode: "7",
+    tessedit_char_whitelist: "+0123456789%",
+  });
+  const res = await worker.recognize(crop);
+  await worker.setParameters({
+    tessedit_pageseg_mode: "3",
+    tessedit_char_whitelist: "",
+  });
+  const txt = (res?.data?.text || "").replace(/\s+/g, "");
+  const m = /(\d{2,4})%/.exec(txt) || /(\d{2,4})/.exec(txt);
+  if (!m) return 0;
+  let val = parseInt(m[1], 10);
+  if (val >= 1000 && String(val).startsWith("1")) {
+    val = parseInt(String(val).slice(1), 10);
+  }
+  return val;
+}
+
+async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, filename) {
+  // Anchor directly on the bright mint-green level squares (immune to full-page OCR missing bordered pills)
+  const squares = findMintLevelSquares(ctx, srcCanvas.width, srcCanvas.height);
+  const detections = [];
+
+  for (const sq of squares) {
+    const ls = (sq.w + sq.h) / 2;
+
+    // 1. Classify artifact type from glowing hexagon above-right of the level square
+    const hx0 = sq.x0 + ls * 0.55;
+    const hx1 = sq.x0 + ls * 4.55;
+    const hy0 = sq.y0 - ls * 5.6;
+    const hy1 = sq.y0 - ls * 1.6;
+    const artType = classifyHexagonArtifactType(ctx, srcCanvas.width, srcCanvas.height, hx0, hy0, hx1, hy1);
+    if (!artType) continue;
+
+    // 2. Read level directly from the mint-green square
+    const level = await readStorageSquareLevel(srcCanvas, sq, worker);
+
+    // 3. Read boost % from the bordered pill directly above the hexagon
+    const boostPct = await readStorageCardBoost(srcCanvas, sq, worker);
+
+    // 4. Check upper-right corner of card for Light or Dark QS tech badge
+    let qsPolarity = null;
+    let qsTech = null;
+    let qsScore = null;
+    let qsBadgeBbox = null;
+
+    const qx0 = sq.x0 + ls * 3.2;
+    const qx1 = sq.x0 + ls * 5.4;
+    const qy0 = sq.y0 - ls * 7.4;
+    const qy1 = sq.y0 - ls * 5.0;
+    const found = tightenBadgeBox(ctx, srcCanvas.width, srcCanvas.height, qx0, qy0, qx1, qy1);
+    if (found) {
+      qsBadgeBbox = found.bbox;
+      qsPolarity = found.polarity;
+      const match = matchQsTech(found.gray, found.w, found.h, qsPolarity, templates, artType);
+      qsScore = Number(match.score.toFixed(3));
+      qsTech = match.name || "Unknown";
+    }
+
+    const cardX0 = Math.max(0, Math.round(sq.x0 - ls * 0.35));
+    const cardY0 = Math.max(0, Math.round(sq.y0 - ls * 8.9));
+    const cardX1 = Math.min(srcCanvas.width, Math.round(sq.x0 + ls * 5.2));
+    const cardY1 = Math.min(srcCanvas.height, Math.round(sq.y1 + ls * 0.4));
+
+    detections.push({
+      type: artType,
+      level,
+      boost_pct: boostPct,
+      qs_polarity: qsPolarity,
+      qs_tech: qsTech,
+      qs_match_score: qsScore,
+      rowBbox: [cardX0, cardY0, cardX1, cardY1],
+      qsBadgeBbox,
+    });
+  }
+
+  return {
+    filename,
+    planet: "Artifact Storage Station",
+    count: detections.length,
+    artifacts: detections,
+    debugImage: includeDebug ? renderDebugOverlay(srcCanvas, detections) : null,
+  };
+}
+
 export async function scanScreenshotFile(file, templates, { includeDebug = true, onProgress } = {}) {
   const bitmap = await createImageBitmap(file);
   const srcCanvas = document.createElement("canvas");
@@ -662,6 +929,17 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
   const worker = await getOcrWorker(onProgress);
   const ocrResult = await worker.recognize(ocrCanvas);
   const boxes = extractOcrBoxes(ocrResult);
+
+  // Detect Artifact Storage Station screen (card grid layout)
+  const fullUpper = boxes.map((b) => b.text.toUpperCase()).join(" ");
+  if (
+    (fullUpper.includes("STORAGE") && fullUpper.includes("STATION")) ||
+    fullUpper.includes("STORED ARTIFACTS") ||
+    fullUpper.includes("STOREDARTIFACTS")
+  ) {
+    return parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, file.name);
+  }
+
   const planet = extractPlanetName(boxes);
 
   // 1. Anchor on '<TYPE> ARTIFACT' lines
