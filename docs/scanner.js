@@ -13,11 +13,36 @@ const ARTIFACT_TYPE_RE =
 const LEVEL_RE = /L[E3][VW][E3][LI1]\s*(\d{1,2})/i;
 const BOOST_RE = /(\d{2,4})\s*%/;
 const TONS_RE = /\b(\d{1,3})\s*tons?\b/i;
-const TONS_TO_LEVEL = {
-  8: 9,
-  20: 10,
-  40: 11,
+// Official Hades' Star: Dark Nebula artifact weight (tons) -> possible level(s) from HadesSpace artifacts.md
+const TONS_TO_LEVELS = {
+  1: [1],
+  2: [2, 3],
+  3: [4],
+  4: [5],
+  5: [6],
+  6: [7],
+  7: [8],
+  8: [9],
+  20: [10],
+  40: [11],
+  50: [12],
 };
+
+function resolveShipmentLevel(ocrLevel, tons) {
+  const validOcr = ocrLevel >= 1 && ocrLevel <= 12 ? ocrLevel : 0;
+  const tonsLevels = tons && TONS_TO_LEVELS[tons] ? TONS_TO_LEVELS[tons] : null;
+  if (tonsLevels) {
+    if (validOcr && tonsLevels.includes(validOcr)) {
+      return validOcr; // Both factors agree!
+    }
+    if (tonsLevels.length === 1) {
+      return tonsLevels[0]; // Unique weight overrides missing or misread dim LEVEL OCR
+    }
+    // 2 tons -> Level 2 or 3: keep OCR if valid, else 0
+    return validOcr;
+  }
+  return validOcr;
+}
 
 const TYPE_ORDER = {
   Weapon: 0,
@@ -799,7 +824,8 @@ function inferHighLevelFromHexRing(ctx, imgW, imgH, pill) {
   const v4 = brightCount(120);
   const v6 = brightCount(180);
   const v8 = brightCount(240);
-  if (v12 + v4 + v6 + v8 < 80) return 0;
+  // Require a full high-tier glowing ring (Lvl 9-11 have 450-900+ bright px) so low-level clipped cards aren't misread
+  if (v12 + v4 + v6 + v8 < 260) return 0;
   // Lvl 11 has 3 giant orbs at 12h/4h/8h and a small orb at 6h
   if (v6 < 0.78 * Math.min(v4, v8)) return 11;
   // Lvl 10 has 2 giant orbs at 12h and 6h
@@ -1092,24 +1118,21 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     if (level === 0) {
       level = await readLevelFromCrop(srcCanvas, anchor, rowStep, worker);
     }
-    // Fallback: use the large, bright '<N> tons' line on the same row if LEVEL OCR still missed
-    if (level === 0) {
-      const tonsCands = boxes.filter(
-        (b) =>
-          !b.isWord &&
-          b.y0 >= anchor.y0 &&
-          b.cy <= rowBot &&
-          Math.abs(b.x0 - anchor.x0) <= rowStep * 0.6 &&
-          TONS_RE.test(b.text)
-      );
-      if (tonsCands.length) {
-        const tm = TONS_RE.exec(tonsCands[0].text);
-        if (tm) {
-          const tons = parseInt(tm[1], 10);
-          if (TONS_TO_LEVEL[tons]) level = TONS_TO_LEVEL[tons];
-        }
-      }
+    // Multi-factor level verification: cross-check OCR level against '<N> tons' weight (unique for 10/12 levels)
+    let tons = 0;
+    const tonsCands = boxes.filter(
+      (b) =>
+        !b.isWord &&
+        b.y0 >= anchor.y0 &&
+        b.cy <= rowBot &&
+        Math.abs(b.x0 - anchor.x0) <= rowStep * 0.6 &&
+        TONS_RE.test(b.text)
+    );
+    if (tonsCands.length) {
+      const tm = TONS_RE.exec(tonsCands[0].text);
+      if (tm) tons = parseInt(tm[1], 10);
     }
+    level = resolveShipmentLevel(level, tons);
 
     // 3. Boost %: locate the teal-green pill directly by color, then read digits via high-contrast crop
     let boostPct = 0;

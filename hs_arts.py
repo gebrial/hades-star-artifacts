@@ -51,6 +51,34 @@ LEVEL_PATTERN = re.compile(r"\bLEVEL\s*(\d{1,2})\b", re.IGNORECASE)
 BOOST_PATTERN = re.compile(r"(\d{2,4})\s*%")
 TONS_PATTERN = re.compile(r"\b(\d{1,3})\s*tons?\b", re.IGNORECASE)
 
+# Official Hades' Star: Dark Nebula artifact weight (tons) -> possible level(s) from HadesSpace artifacts.md
+TONS_TO_LEVELS: dict[int, tuple[int, ...]] = {
+    1: (1,),
+    2: (2, 3),
+    3: (4,),
+    4: (5,),
+    5: (6,),
+    6: (7,),
+    7: (8,),
+    8: (9,),
+    20: (10,),
+    40: (11,),
+    50: (12,),
+}
+
+
+def resolve_shipment_level(ocr_level: int, tons: int) -> int:
+    """Multi-factor level check: cross-check OCR level against '<N> tons' weight."""
+    valid_ocr = ocr_level if 1 <= ocr_level <= 12 else 0
+    tons_levels = TONS_TO_LEVELS.get(tons)
+    if tons_levels:
+        if valid_ocr and valid_ocr in tons_levels:
+            return valid_ocr
+        if len(tons_levels) == 1:
+            return tons_levels[0]
+        return valid_ocr
+    return valid_ocr
+
 TYPE_ORDER = {
     "Weapon": 0,
     "Shield": 1,
@@ -468,7 +496,7 @@ def infer_high_level_from_hex_ring(img_bgr: np.ndarray, pill_cx: float, pill_y1:
         return int((patch.max(axis=2) >= 220).sum())
 
     v12, v4, v6, v8 = bright_count(0), bright_count(120), bright_count(180), bright_count(240)
-    if v12 + v4 + v6 + v8 < 80:
+    if v12 + v4 + v6 + v8 < 260:
         return 0
     if v6 < 0.78 * min(v4, v8):
         return 11
@@ -664,19 +692,25 @@ def parse_shipments_screenshot(
         row_top = int(anchor_box.y0 - row_step * 0.15)
         row_bot = int(anchor_box.y0 + row_step * 0.90)
 
-        # 2. Level: directly below anchor_box
-        level = 0
-        level_candidates = [
+        # 2. Level: directly below anchor_box + multi-factor cross-check against '<N> tons'
+        ocr_level = 0
+        tons = 0
+        left_row_boxes = [
             b
             for b in boxes
-            if anchor_box.y0 <= b.y0 <= anchor_box.y1 + anchor_box.h * 1.8
+            if anchor_box.y0 <= b.y0 <= row_bot
             and abs(b.x0 - anchor_box.x0) <= anchor_box.w * 0.5
         ]
-        for b in sorted(level_candidates, key=lambda x: x.y0):
-            m = LEVEL_PATTERN.search(b.text)
-            if m:
-                level = int(m.group(1))
-                break
+        for b in sorted(left_row_boxes, key=lambda x: x.y0):
+            if ocr_level == 0 and b.y0 <= anchor_box.y1 + anchor_box.h * 1.8:
+                m = LEVEL_PATTERN.search(b.text)
+                if m:
+                    ocr_level = int(m.group(1))
+            if tons == 0:
+                tm = TONS_PATTERN.search(b.text)
+                if tm:
+                    tons = int(tm.group(1))
+        level = resolve_shipment_level(ocr_level, tons)
 
         # 3. Boost %: to the right of anchor_box within this row band
         boost_pct = 0

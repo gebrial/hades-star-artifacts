@@ -15,6 +15,21 @@ QS_ICONS_DIR = PROJECT_ROOT / "qs_icons"
 
 
 class TestDarkNebulaScanner(unittest.TestCase):
+    def test_multi_factor_level_resolution(self) -> None:
+        # Both agree
+        self.assertEqual(hs_arts.resolve_shipment_level(9, 8), 9)
+        self.assertEqual(hs_arts.resolve_shipment_level(11, 40), 11)
+        # OCR misreads dim 'LEVEL 11' as '1', but '40 tons' uniquely proves Level 11
+        self.assertEqual(hs_arts.resolve_shipment_level(1, 40), 11)
+        # Missing OCR recovered from unique weight across levels 1..12
+        self.assertEqual(hs_arts.resolve_shipment_level(0, 1), 1)
+        self.assertEqual(hs_arts.resolve_shipment_level(0, 5), 6)
+        self.assertEqual(hs_arts.resolve_shipment_level(0, 7), 8)
+        self.assertEqual(hs_arts.resolve_shipment_level(0, 50), 12)
+        # Shared 2 tons (Lvl 2 vs 3) trusts OCR
+        self.assertEqual(hs_arts.resolve_shipment_level(2, 2), 2)
+        self.assertEqual(hs_arts.resolve_shipment_level(3, 2), 3)
+
     def test_format_discord_message(self) -> None:
         counts = Counter(
             {
