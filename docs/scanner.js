@@ -185,6 +185,14 @@ function inferBadgePolarity(gray) {
   return null;
 }
 
+function rgbaToValue(data, w, h) {
+  const val = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < val.length; i++, p += 4) {
+    val[i] = Math.max(data[p], data[p + 1], data[p + 2]);
+  }
+  return val;
+}
+
 function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
   const x0 = Math.max(0, Math.min(Math.round(sx0), imgW - 1));
   const y0 = Math.max(0, Math.min(Math.round(sy0), imgH - 1));
@@ -196,14 +204,15 @@ function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
 
   const imgData = ctx.getImageData(x0, y0, sw, sh).data;
   const gray = rgbaToGray(imgData, sw, sh);
+  const val = rgbaToValue(imgData, sw, sh);
 
-  function extractSubGray(bx0, by0, bx1, by1) {
+  function extractSub(arr, bx0, by0, bx1, by1) {
     const bw = bx1 - bx0;
     const bh = by1 - by0;
     const sub = new Float32Array(bw * bh);
     for (let y = 0; y < bh; y++) {
       for (let x = 0; x < bw; x++) {
-        sub[y * bw + x] = gray[(by0 + y) * sw + (bx0 + x)];
+        sub[y * bw + x] = arr[(by0 + y) * sw + (bx0 + x)];
       }
     }
     return { sub, bw, bh };
@@ -226,7 +235,7 @@ function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
     const bw = lx1 - lx0 + 1;
     const bh = ly1 - ly0 + 1;
     if (bw >= 14 && bh >= 14 && bw / bh >= 0.65 && bw / bh <= 1.55) {
-      const { sub } = extractSubGray(lx0, ly0, lx1 + 1, ly1 + 1);
+      const { sub } = extractSub(gray, lx0, ly0, lx1 + 1, ly1 + 1);
       if (inferBadgePolarity(sub) === "Light") {
         return {
           bbox: [x0 + lx0, y0 + ly0, x0 + lx1 + 1, y0 + ly1 + 1],
@@ -256,12 +265,14 @@ function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
     const bw = dx1 - dx0 + 1;
     const bh = dy1 - dy0 + 1;
     if (bw >= 14 && bh >= 14 && bw / bh >= 0.65 && bw / bh <= 1.55) {
-      const { sub } = extractSubGray(dx0, dy0, dx1 + 1, dy1 + 1);
-      if (inferBadgePolarity(sub) === "Dark") {
+      const { sub: subGray } = extractSub(gray, dx0, dy0, dx1 + 1, dy1 + 1);
+      if (inferBadgePolarity(subGray) === "Dark") {
+        // Use max(R,G,B) for Dark QS badges so purple/blue/red icons stay bright and crisp
+        const { sub: subVal } = extractSub(val, dx0, dy0, dx1 + 1, dy1 + 1);
         return {
           bbox: [x0 + dx0, y0 + dy0, x0 + dx1 + 1, y0 + dy1 + 1],
           polarity: "Dark",
-          gray: sub,
+          gray: subVal,
           w: bw,
           h: bh,
         };
@@ -328,7 +339,7 @@ export function loadQsTemplates(basePath = "qs_icons") {
   return qsTemplatesPromise;
 }
 
-function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, threshold = 0.60) {
+function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, threshold = 0.42) {
   if (!templates.length) return { name: null, score: 0 };
   const sil = badgeGrayToSilhouette(badgeGray, bw, bh, polarity === "Light");
   let bestName = null;
@@ -337,9 +348,9 @@ function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, thres
   for (const t of templates) {
     const raw = nccScore(sil, t.silhouette);
     let bonus = 0;
-    if (t.qsEnabled) bonus += 0.04;
+    if (t.qsEnabled) bonus += 0.08;
     if (artifactType && t.artifactType && t.artifactType.toLowerCase() === artifactType.toLowerCase()) {
-      bonus += 0.04;
+      bonus += 0.08;
     }
     const rank = raw + bonus;
     if (rank > bestRank) {
