@@ -449,6 +449,34 @@ def classify_hexagon_artifact_type(bgr_patch: np.ndarray) -> str | None:
     return "Weapon"
 
 
+def infer_high_level_from_hex_ring(img_bgr: np.ndarray, pill_cx: float, pill_y1: float, pw: float) -> int:
+    """Fallback when the bottom mint level square is scrolled off behind Deposited Hydrogen."""
+    img_h, img_w = img_bgr.shape[:2]
+    cy = pill_y1 + pw * 0.90
+    r_orb = pw * 0.30
+    half = max(8, int(round(pw * 0.10)))
+
+    def bright_count(deg: float) -> int:
+        rad = np.deg2rad(deg - 90.0)
+        ox = int(round(pill_cx + r_orb * np.cos(rad)))
+        oy = int(round(cy + r_orb * np.sin(rad)))
+        x0, y0 = max(0, ox - half), max(0, oy - half)
+        x1, y1 = min(img_w, ox + half + 1), min(img_h, oy + half + 1)
+        if x1 <= x0 or y1 <= y0:
+            return 0
+        patch = img_bgr[y0:y1, x0:x1]
+        return int((patch.max(axis=2) >= 220).sum())
+
+    v12, v4, v6, v8 = bright_count(0), bright_count(120), bright_count(180), bright_count(240)
+    if v12 + v4 + v6 + v8 < 80:
+        return 0
+    if v6 < 0.78 * min(v4, v8):
+        return 11
+    if v12 >= 0.62 * v6:
+        return 10
+    return 9
+
+
 def read_storage_card_level(img_bgr: np.ndarray, pill_x0: float, pill_y1: float, pw: float) -> int:
     """Read the bold black level digit inside the bright mint-green square at bottom-left of a Storage card."""
     img_h, img_w = img_bgr.shape[:2]
@@ -531,6 +559,8 @@ def parse_storage_station(
                     break
         if level == 0:
             level = read_storage_card_level(img_bgr, px0, float(pill.y1), pw)
+        if level == 0:
+            level = infer_high_level_from_hex_ring(img_bgr, pill.cx, float(pill.y1), pw)
 
         qs_polarity: str | None = None
         qs_tech: str | None = None

@@ -135,5 +135,25 @@ class TestDarkNebulaScanner(unittest.TestCase):
                 )
 
 
+            # Artifact Storage Station (scrolled with 2 QS-boosted Drone 11s on row 2)
+            storage_scrolled = SAMPLES_DIR / "23311_storage_scrolled.png"
+            if storage_scrolled.exists():
+                pl, d5 = hs_arts.parse_shipments_screenshot(
+                    hs_arts.read_image_bgr(storage_scrolled), templates, unknown_dir=unknown_dir, unknown_cache=cache
+                )
+                self.assertEqual(pl, "Artifact Storage Station")
+                self.assertEqual(
+                    [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity, d.artifact.qs_tech) for d in d5],
+                    [
+                        ("Shield", 10, 358, None, None),
+                        ("Drone", 9, 258, None, None),
+                        ("Combat", 9, 258, None, None),
+                        ("Combat", 10, 358, None, None),
+                        ("Drone", 11, 360, "Dark", "Decoy Drone"),
+                        ("Drone", 11, 360, "Dark", "Cerberus Drone"),
+                    ],
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

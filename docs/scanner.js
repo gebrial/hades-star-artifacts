@@ -695,22 +695,42 @@ function classifyHexagonArtifactType(ctx, imgW, imgH, x0, y0, x1, y1) {
   return "Weapon";
 }
 
-function findMintLevelSquares(ctx, imgW, imgH) {
-  // Find solid bright mint-green level squares (e.g. '10', '9') at bottom-left of Storage Station cards
+function findStorageBoostPills(ctx, imgW, imgH) {
+  // Find hollow mint-green bordered '+ NNN%' pills at the top of Storage Station cards
+  // (works even when the bottom of a scrolled row is clipped behind Deposited Hydrogen!)
   const data = ctx.getImageData(0, 0, imgW, imgH).data;
-  const mask = new Uint8Array(imgW * imgH);
-  for (let i = 0, p = 0; i < mask.length; i++, p += 4) {
+  const raw = new Uint8Array(imgW * imgH);
+  for (let i = 0, p = 0; i < raw.length; i++, p += 4) {
     const r = data[p], g = data[p + 1], b = data[p + 2];
-    if (g >= 185 && b >= 145 && r >= 120 && g >= r + 15) {
-      mask[i] = 1;
+    if (g >= 145 && b >= 115 && g >= r + 15) {
+      raw[i] = 1;
+    }
+  }
+
+  // 1px dilation connects thin 2px pill outlines into one component
+  const mask = new Uint8Array(imgW * imgH);
+  for (let y = 1; y < imgH - 1; y++) {
+    const row = y * imgW;
+    for (let x = 1; x < imgW - 1; x++) {
+      const idx = row + x;
+      if (
+        raw[idx] || raw[idx - 1] || raw[idx + 1] ||
+        raw[idx - imgW] || raw[idx + imgW] ||
+        raw[idx - imgW - 1] || raw[idx - imgW + 1] ||
+        raw[idx + imgW - 1] || raw[idx + imgW + 1]
+      ) {
+        mask[idx] = 1;
+      }
     }
   }
 
   const visited = new Uint8Array(imgW * imgH);
-  const squares = [];
+  const pills = [];
   const stack = [];
-  const minSide = Math.max(16, Math.round(imgW * 0.02));
-  const maxSide = Math.max(60, Math.round(imgW * 0.09));
+  const minW = Math.max(60, Math.round(imgW * 0.085));
+  const maxW = Math.max(180, Math.round(imgW * 0.28));
+  const minH = Math.max(24, Math.round(imgW * 0.032));
+  const maxH = Math.max(80, Math.round(imgW * 0.11));
 
   for (let y = 0; y < imgH; y++) {
     for (let x = 0; x < imgW; x++) {
@@ -739,21 +759,88 @@ function findMintLevelSquares(ctx, imgW, imgH) {
       const w = maxX - minX + 1;
       const h = maxY - minY + 1;
       const ratio = w / h;
-      if (w >= minSide && w <= maxSide && h >= minSide && h <= maxSide && ratio >= 0.7 && ratio <= 1.4 && area >= w * h * 0.45) {
-        squares.push({ x0: minX, y0: minY, x1: maxX + 1, y1: maxY + 1, w, h });
+      // Hollow rounded-rectangle pill border: area < 65% of bounding box
+      if (w >= minW && w <= maxW && h >= minH && h <= maxH && ratio >= 1.6 && ratio <= 3.3 && area < w * h * 0.65) {
+        pills.push({ x0: minX, y0: minY, x1: maxX + 1, y1: maxY + 1, w, h, cx: (minX + maxX + 1) / 2 });
       }
     }
   }
 
-  squares.sort((a, b) => Math.round(a.y0 / 40) - Math.round(b.y0 / 40) || a.x0 - b.x0);
-  return squares;
+  pills.sort((a, b) => Math.round(a.y0 / 40) - Math.round(b.y0 / 40) || a.x0 - b.x0);
+  return pills;
 }
 
-async function readStorageSquareLevel(srcCanvas, sq, worker) {
-  const bx0 = sq.x0 + 2;
-  const by0 = sq.y0 + 2;
-  const bx1 = sq.x1 - 2;
-  const by1 = sq.y1 - 2;
+function inferHighLevelFromHexRing(ctx, imgW, imgH, pill) {
+  // Fallback when the bottom mint level square is scrolled off behind Deposited Hydrogen:
+  // Inspect the glowing orb ring at [12h, 4h, 6h, 8h] around the hexagon center.
+  const cx = pill.cx;
+  const cy = pill.y1 + pill.w * 0.90;
+  const rOrb = pill.w * 0.30;
+  const half = Math.max(8, Math.round(pill.w * 0.10));
+
+  function brightCount(deg) {
+    const rad = ((deg - 90) * Math.PI) / 180;
+    const ox = Math.round(cx + rOrb * Math.cos(rad));
+    const oy = Math.round(cy + rOrb * Math.sin(rad));
+    const x0 = Math.max(0, ox - half);
+    const y0 = Math.max(0, oy - half);
+    const x1 = Math.min(imgW, ox + half + 1);
+    const y1 = Math.min(imgH, oy + half + 1);
+    if (x1 <= x0 || y1 <= y0) return 0;
+    const d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    let cnt = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (Math.max(d[i], d[i + 1], d[i + 2]) >= 220) cnt++;
+    }
+    return cnt;
+  }
+
+  const v12 = brightCount(0);
+  const v4 = brightCount(120);
+  const v6 = brightCount(180);
+  const v8 = brightCount(240);
+  if (v12 + v4 + v6 + v8 < 80) return 0;
+  // Lvl 11 has 3 giant orbs at 12h/4h/8h and a small orb at 6h
+  if (v6 < 0.78 * Math.min(v4, v8)) return 11;
+  // Lvl 10 has 2 giant orbs at 12h and 6h
+  if (v12 >= 0.62 * v6) return 10;
+  // Lvl 9 has 1 giant orb at 6h
+  return 9;
+}
+
+async function readStorageCardLevelFromPill(srcCanvas, ctx, pill, worker) {
+  // Search bottom-left of card for the solid bright mint-green level square
+  const sx0 = Math.max(0, Math.round(pill.x0 - pill.w * 0.25));
+  const sx1 = Math.min(srcCanvas.width, Math.round(pill.x0 + pill.w * 0.30));
+  const sy0 = Math.max(0, Math.round(pill.y1 + pill.w * 1.65));
+  const sy1 = Math.min(srcCanvas.height, Math.round(pill.y1 + pill.w * 2.35));
+  const sw = sx1 - sx0;
+  const sh = sy1 - sy0;
+  if (sw < 14 || sh < 14) return 0;
+
+  const data = ctx.getImageData(sx0, sy0, sw, sh).data;
+  let minX = sw, minY = sh, maxX = -1, maxY = -1, count = 0;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = (y * sw + x) * 4;
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      if (g >= 185 && b >= 145 && r >= 120 && g >= r + 15) {
+        count++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  if (count < 120 || bw < 14 || bh < 14 || bw / bh < 0.7 || bw / bh > 1.4) return 0;
+
+  const bx0 = sx0 + minX + 2;
+  const by0 = sy0 + minY + 2;
+  const bx1 = sx0 + maxX - 1;
+  const by1 = sy0 + maxY - 1;
   const cw = bx1 - bx0;
   const ch = by1 - by0;
   if (cw < 8 || ch < 8) return 0;
@@ -771,7 +858,6 @@ async function readStorageSquareLevel(srcCanvas, sq, worker) {
 
   const img = cctx.getImageData(pad, pad, cw * scale, ch * scale);
   const d = img.data;
-  // Bold black digits on bright mint (~200): stretch [60..175] -> [0..255]
   for (let i = 0; i < d.length; i += 4) {
     const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     let v = ((g - 60) * 255) / (175 - 60);
@@ -796,13 +882,12 @@ async function readStorageSquareLevel(srcCanvas, sq, worker) {
   return lvl >= 1 && lvl <= 12 ? lvl : 0;
 }
 
-async function readStorageCardBoost(srcCanvas, sq, worker) {
-  const ls = (sq.w + sq.h) / 2;
-  // Interior of the '+ 358%' pill above the card (trimmed inside the mint border)
-  const x0 = Math.max(0, Math.round(sq.x0 + ls * 0.95));
-  const x1 = Math.min(srcCanvas.width, Math.round(sq.x0 + ls * 4.25));
-  const y0 = Math.max(0, Math.round(sq.y0 - ls * 8.65));
-  const y1 = Math.min(srcCanvas.height, Math.round(sq.y0 - ls * 7.65));
+async function readStorageCardBoostFromPill(srcCanvas, pill, worker) {
+  // Trim inside the mint border of the '+ 358%' pill
+  const x0 = Math.max(0, Math.round(pill.x0 + pill.w * 0.08));
+  const x1 = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.w * 0.06));
+  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.16));
+  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.16));
   const cw = x1 - x0;
   const ch = y1 - y0;
   if (cw < 16 || ch < 10) return 0;
@@ -820,7 +905,6 @@ async function readStorageCardBoost(srcCanvas, sq, worker) {
 
   const img = cctx.getImageData(pad, pad, cw * scale, ch * scale);
   const d = img.data;
-  // White text (~210) on dark pill interior (~45): invert [85..185] -> [255..0]
   for (let i = 0; i < d.length; i += 4) {
     const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     let v = 255 - ((g - 85) * 255) / (185 - 85);
@@ -850,26 +934,27 @@ async function readStorageCardBoost(srcCanvas, sq, worker) {
 }
 
 async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, filename) {
-  // Anchor directly on the bright mint-green level squares (immune to full-page OCR missing bordered pills)
-  const squares = findMintLevelSquares(ctx, srcCanvas.width, srcCanvas.height);
+  // Anchor on every mint-bordered '+ NNN%' boost pill (catches both full rows and partially-scrolled bottom rows!)
+  const pills = findStorageBoostPills(ctx, srcCanvas.width, srcCanvas.height);
   const detections = [];
 
-  for (const sq of squares) {
-    const ls = (sq.w + sq.h) / 2;
-
-    // 1. Classify artifact type from glowing hexagon above-right of the level square
-    const hx0 = sq.x0 + ls * 0.55;
-    const hx1 = sq.x0 + ls * 4.55;
-    const hy0 = sq.y0 - ls * 5.6;
-    const hy1 = sq.y0 - ls * 1.6;
+  for (const pill of pills) {
+    // 1. Classify artifact type from glowing hexagon below the pill
+    const hx0 = pill.cx - pill.w * 0.50;
+    const hx1 = pill.cx + pill.w * 0.50;
+    const hy0 = pill.y1 + pill.w * 0.38;
+    const hy1 = pill.y1 + pill.w * 1.42;
     const artType = classifyHexagonArtifactType(ctx, srcCanvas.width, srcCanvas.height, hx0, hy0, hx1, hy1);
     if (!artType) continue;
 
-    // 2. Read level directly from the mint-green square
-    const level = await readStorageSquareLevel(srcCanvas, sq, worker);
+    // 2. Read boost % directly from inside the pill
+    const boostPct = await readStorageCardBoostFromPill(srcCanvas, pill, worker);
 
-    // 3. Read boost % from the bordered pill directly above the hexagon
-    const boostPct = await readStorageCardBoost(srcCanvas, sq, worker);
+    // 3. Read level from bottom-left mint square (or infer from hexagon orb ring if scrolled off)
+    let level = await readStorageCardLevelFromPill(srcCanvas, ctx, pill, worker);
+    if (level === 0) {
+      level = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill);
+    }
 
     // 4. Check upper-right corner of card for Light or Dark QS tech badge
     let qsPolarity = null;
@@ -877,10 +962,10 @@ async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, inc
     let qsScore = null;
     let qsBadgeBbox = null;
 
-    const qx0 = sq.x0 + ls * 3.2;
-    const qx1 = sq.x0 + ls * 5.4;
-    const qy0 = sq.y0 - ls * 7.4;
-    const qy1 = sq.y0 - ls * 5.0;
+    const qx0 = pill.x1 - pill.w * 0.34;
+    const qx1 = pill.x1 + pill.w * 0.25;
+    const qy0 = pill.y1 - pill.h * 0.08;
+    const qy1 = pill.y1 + pill.w * 0.58;
     const found = tightenBadgeBox(ctx, srcCanvas.width, srcCanvas.height, qx0, qy0, qx1, qy1);
     if (found) {
       qsBadgeBbox = found.bbox;
@@ -890,10 +975,10 @@ async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, inc
       qsTech = match.name || "Unknown";
     }
 
-    const cardX0 = Math.max(0, Math.round(sq.x0 - ls * 0.35));
-    const cardY0 = Math.max(0, Math.round(sq.y0 - ls * 8.9));
-    const cardX1 = Math.min(srcCanvas.width, Math.round(sq.x0 + ls * 5.2));
-    const cardY1 = Math.min(srcCanvas.height, Math.round(sq.y1 + ls * 0.4));
+    const cardX0 = Math.max(0, Math.round(pill.x0 - pill.w * 0.22));
+    const cardY0 = Math.max(0, Math.round(pill.y0 - 4));
+    const cardX1 = Math.min(srcCanvas.width, Math.round(pill.x1 + pill.w * 0.22));
+    const cardY1 = Math.min(srcCanvas.height, Math.round(pill.y1 + pill.w * 2.25));
 
     detections.push({
       type: artType,

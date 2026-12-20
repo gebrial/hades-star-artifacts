@@ -14,6 +14,7 @@ const SAMPLES = [
   path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png"),
   path.join(PROJECT_ROOT, "samples", "23303_gauss_1.png"),
   path.join(PROJECT_ROOT, "samples", "23309_storage_station.png"),
+  path.join(PROJECT_ROOT, "samples", "23311_storage_scrolled.png"),
 ];
 
 const CHROME_PATHS = [
