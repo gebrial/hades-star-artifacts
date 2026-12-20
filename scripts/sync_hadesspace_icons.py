@@ -117,7 +117,18 @@ def main() -> int:
         )
 
     manifest_path = icons_dir / "manifest.json"
-    manifest_path.write_text(json.dumps({"source": "userXinos/HadesSpace", "modules": entries}, indent=2), encoding="utf-8")
+    manifest_text = json.dumps({"source": "userXinos/HadesSpace", "modules": entries}, indent=2)
+    manifest_path.write_text(manifest_text, encoding="utf-8")
+
+    # Mirror icons + manifest into docs/qs_icons/ for the static GitHub Pages site
+    docs_icons_dir = project_root / "docs" / "qs_icons"
+    if (project_root / "docs").exists():
+        docs_icons_dir.mkdir(parents=True, exist_ok=True)
+        (docs_icons_dir / "manifest.json").write_text(manifest_text, encoding="utf-8")
+        for e in entries:
+            src_png = icons_dir / e["icon"]
+            if src_png.is_file():
+                (docs_icons_dir / e["icon"]).write_bytes(src_png.read_bytes())
 
     qs_count = sum(1 for e in entries if e["light_qs"] or e["dark_qs"])
     print(f"Synced {len(entries)} module icons ({qs_count} QS-enabled) to {icons_dir}")

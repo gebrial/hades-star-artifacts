@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hades' Star Artifact Scanner</title>
+  <style>
+    :root {
+      --bg: #0b1019;
+      --surface: #131c2b;
+      --surface-2: #1a2639;
+      --border: #26364f;
+      --text: #e6eefb;
+      --muted: #8ea3c4;
+      --accent: #4dd0e1;
+      --accent-2: #7c9cff;
+      --ok: #5be49b;
+      --warn: #ffb74d;
+      --danger: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #132038 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 20px 16px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: 0.02em;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: 12px;
+      padding: 28px 16px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      background: rgba(255, 255, 255, 0.015);
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(77, 208, 225, 0.06);
+    }
+    .dropzone strong {
+      display: block;
+      font-size: 1.05rem;
+      margin-bottom: 6px;
+    }
+    .dropzone span {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    #fileInput { display: none; }
+
+    .thumbs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .thumb {
+      position: relative;
+      width: 82px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+    .thumb img {
+      width: 82px;
+      height: 82px;
+      object-fit: cover;
+      display: block;
+    }
+    .thumb .name {
+      padding: 3px 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .thumb button {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      cursor: pointer;
+      line-height: 1;
+      font-size: 0.85rem;
+      padding: 0;
+    }
+
+    .options {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+    input[type="text"], select, textarea {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 9px 11px;
+      font: inherit;
+      font-size: 0.92rem;
+    }
+    input[type="text"]:focus, select:focus, textarea:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .btn {
+      border: none;
+      border-radius: 9px;
+      padding: 10px 18px;
+      font-weight: 600;
+      font-size: 0.94rem;
+      cursor: pointer;
+      transition: transform 0.08s, opacity 0.15s;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #07101c;
+    }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-ok {
+      background: var(--ok);
+      color: #062114;
+    }
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-left: auto;
+      cursor: pointer;
+    }
+
+    .status {
+      margin-top: 10px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .status.error { color: var(--danger); }
+
+    .discord-box {
+      width: 100%;
+      min-height: 140px;
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      font-size: 0.9rem;
+      line-height: 1.45;
+      resize: vertical;
+    }
+
+    .planet-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-top: 12px;
+    }
+    .planet-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .planet-title {
+      font-weight: 600;
+      font-size: 0.98rem;
+    }
+    .planet-meta {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 6px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    th { color: var(--muted); font-weight: 500; }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .pill-boost { background: rgba(91, 228, 155, 0.16); color: var(--ok); }
+    .pill-dark { background: #0e0e14; color: #f6b93b; border: 1px solid #4e3f23; }
+    .pill-light { background: #eef3fb; color: #111827; }
+    .pill-none { color: var(--muted); }
+
+    details.debug-details { margin-top: 10px; }
+    details.debug-details summary {
+      cursor: pointer;
+      color: var(--accent);
+      font-size: 0.85rem;
+    }
+    details.debug-details img {
+      margin-top: 8px;
+      max-width: 100%;
+      max-height: 540px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Hades' Star Artifact Scanner</h1>
+        <div class="subtitle">Upload Android or Steam Shipments screenshots → copy a clean Discord trade post</div>
+      </div>
+    </header>
+
+    <section class="card">
+      <div id="dropzone" class="dropzone" tabindex="0">
+        <strong>Tap to choose screenshots or drag &amp; drop here</strong>
+        <span>Supports multiple PNG/JPG files • On PC you can also press <b>Ctrl+V</b> to paste screenshots</span>
+        <input id="fileInput" type="file" accept="image/*" multiple />
+      </div>
+
+      <div id="thumbs" class="thumbs"></div>
+
+      <div class="options">
+        <label class="field">
+          Format style
+          <select id="style">
+            <option value="compact" selected>Compact (per level)</option>
+            <option value="detailed">Detailed (bulleted)</option>
+          </select>
+        </label>
+        <label class="field">
+          WTB / Want (optional)
+          <input id="want" type="text" placeholder="e.g. Lvl 11 Weapon (1:1)" />
+        </label>
+        <label class="field">
+          IGN (optional)
+          <input id="ign" type="text" placeholder="Your in-game name" />
+        </label>
+        <label class="field">
+          Extra note (optional)
+          <input id="note" type="text" placeholder="e.g. DM to trade" />
+        </label>
+      </div>
+
+      <div class="actions">
+        <button id="scanBtn" class="btn btn-primary" disabled>Scan Artifacts</button>
+        <button id="clearBtn" class="btn btn-secondary" disabled>Clear</button>
+        <label class="checkbox-label">
+          <input id="includeDebug" type="checkbox" checked />
+          Include verification overlays
+        </label>
+      </div>
+
+      <div id="status" class="status"></div>
+    </section>
+
+    <section id="resultSection" class="card hidden">
+      <div class="planet-head">
+        <div class="planet-title">Discord Trade Message (<span id="totalCount">0</span> artifacts)</div>
+        <button id="copyBtn" class="btn btn-ok">Copy for Discord</button>
+      </div>
+      <textarea id="discordOutput" class="discord-box"></textarea>
+
+      <div id="planetResults"></div>
+    </section>
+  </div>
+
+  <script>
+    const dropzone = document.getElementById("dropzone");
+    const fileInput = document.getElementById("fileInput");
+    const thumbs = document.getElementById("thumbs");
+    const scanBtn = document.getElementById("scanBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const statusEl = document.getElementById("status");
+    const resultSection = document.getElementById("resultSection");
+    const totalCountEl = document.getElementById("totalCount");
+    const discordOutput = document.getElementById("discordOutput");
+    const copyBtn = document.getElementById("copyBtn");
+    const planetResults = document.getElementById("planetResults");
+
+    const styleEl = document.getElementById("style");
+    const wantEl = document.getElementById("want");
+    const ignEl = document.getElementById("ign");
+    const noteEl = document.getElementById("note");
+    const includeDebugEl = document.getElementById("includeDebug");
+
+    let queuedFiles = [];
+    let lastAggregated = null;
+
+    function addFiles(fileList) {
+      for (const f of fileList) {
+        if (f && f.type && f.type.startsWith("image/")) {
+          queuedFiles.push(f);
+        }
+      }
+      renderThumbs();
+    }
+
+    function renderThumbs() {
+      thumbs.innerHTML = "";
+      queuedFiles.forEach((file, idx) => {
+        const div = document.createElement("div");
+        div.className = "thumb";
+        const img = document.createElement("img");
+        img.src = URL.createObjectURL(file);
+        img.onload = () => URL.revokeObjectURL(img.src);
+        const name = document.createElement("div");
+        name.className = "name";
+        name.textContent = file.name || `paste_${idx + 1}.png`;
+        const rm = document.createElement("button");
+        rm.textContent = "×";
+        rm.title = "Remove";
+        rm.onclick = (e) => {
+          e.stopPropagation();
+          queuedFiles.splice(idx, 1);
+          renderThumbs();
+        };
+        div.append(img, name, rm);
+        thumbs.appendChild(div);
+      });
+      const empty = queuedFiles.length === 0;
+      scanBtn.disabled = empty;
+      clearBtn.disabled = empty;
+      if (!empty) {
+        statusEl.className = "status";
+        statusEl.textContent = `${queuedFiles.length} screenshot(s) ready to scan.`;
+      } else {
+        statusEl.textContent = "";
+      }
+    }
+
+    dropzone.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", (e) => {
+      addFiles(e.target.files);
+      fileInput.value = "";
+    });
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+      addFiles(e.dataTransfer.files);
+    });
+
+    // Paste screenshots directly from clipboard (great for Steam Win+Shift+S)
+    window.addEventListener("paste", (e) => {
+      const items = e.clipboardData?.items || [];
+      const pasted = [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith("image/")) {
+          const blob = item.getAsFile();
+          if (blob) {
+            const f = new File([blob], `clipboard_${Date.now()}.png`, { type: blob.type });
+            pasted.push(f);
+          }
+        }
+      }
+      if (pasted.length) addFiles(pasted);
+    });
+
+    clearBtn.addEventListener("click", () => {
+      queuedFiles = [];
+      lastAggregated = null;
+      renderThumbs();
+      resultSection.classList.add("hidden");
+    });
+
+    function formatItem(item) {
+      const details = [];
+      if (item.boost_pct > 0) details.push(`+${item.boost_pct}%`);
+      if (item.qs_polarity) {
+        const tech = item.qs_tech ? `: ${item.qs_tech}` : "";
+        details.push(`${item.qs_polarity} QS${tech}`);
+      }
+      const d = details.length ? ` (${details.join(", ")})` : "";
+      return `${item.qty}x ${item.type}${d}`;
+    }
+
+    function reformatDiscordMessage() {
+      if (!lastAggregated) return;
+      const total = lastAggregated.reduce((acc, it) => acc + it.qty, 0);
+      if (total === 0) {
+        discordOutput.value = "No artifacts detected.";
+        return;
+      }
+      const byLevel = new Map();
+      for (const it of lastAggregated) {
+        if (!byLevel.has(it.level)) byLevel.set(it.level, []);
+        byLevel.get(it.level).push(it);
+      }
+      const levels = Array.from(byLevel.keys()).sort((a, b) => b - a);
+      const ign = ignEl.value.trim();
+      const want = wantEl.value.trim();
+      const note = noteEl.value.trim();
+      const detailed = styleEl.value === "detailed";
+
+      const lines = [];
+      lines.push(`**[WTS] Artifacts (${total} total)**${ign ? ` — IGN: \`${ign}\`` : ""}`);
+      for (const lvl of levels) {
+        const items = byLevel.get(lvl);
+        const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
+        if (detailed) {
+          const lvlTotal = items.reduce((a, b) => a + b.qty, 0);
+          lines.push(`• **${label}** (${lvlTotal}):`);
+          for (const it of items) lines.push(`  - ${formatItem(it)}`);
+        } else {
+          lines.push(`• **${label}:** ${items.map(formatItem).join(", ")}`);
+        }
+      }
+      if (want) lines.push(`**[WTB]** ${want}`);
+      if (note) lines.push(note);
+      discordOutput.value = lines.join("\n");
+    }
+
+    [styleEl, wantEl, ignEl, noteEl].forEach((el) => el.addEventListener("input", reformatDiscordMessage));
+    styleEl.addEventListener("change", reformatDiscordMessage);
+
+    scanBtn.addEventListener("click", async () => {
+      if (!queuedFiles.length) return;
+      scanBtn.disabled = true;
+      statusEl.className = "status";
+      statusEl.textContent = `Scanning ${queuedFiles.length} screenshot(s)...`;
+
+      const form = new FormData();
+      for (const f of queuedFiles) form.append("files", f, f.name);
+      form.append("style", styleEl.value);
+      form.append("want", wantEl.value);
+      form.append("ign", ignEl.value);
+      form.append("note", noteEl.value);
+      form.append("include_debug", includeDebugEl.checked ? "true" : "false");
+
+      try {
+        const resp = await fetch("/api/scan", { method: "POST", body: form });
+        if (!resp.ok) {
+          const err = await resp.text();
+          throw new Error(err || `HTTP ${resp.status}`);
+        }
+        const data = await resp.json();
+        lastAggregated = data.aggregated;
+        totalCountEl.textContent = data.total;
+        discordOutput.value = data.discord_message;
+        renderPlanets(data.files);
+        resultSection.classList.remove("hidden");
+        statusEl.textContent = `Done — found ${data.total} artifact(s) across ${data.files.length} screenshot(s).`;
+      } catch (err) {
+        statusEl.className = "status error";
+        statusEl.textContent = `Scan failed: ${err.message}`;
+      } finally {
+        scanBtn.disabled = queuedFiles.length === 0;
+      }
+    });
+
+    function renderPlanets(files) {
+      planetResults.innerHTML = "";
+      for (const f of files) {
+        const card = document.createElement("div");
+        card.className = "planet-card";
+
+        const head = document.createElement("div");
+        head.className = "planet-head";
+        head.innerHTML = `
+          <div class="planet-title">${escapeHtml(f.planet || f.filename)}</div>
+          <div class="planet-meta">${escapeHtml(f.filename)} • ${f.count} artifact(s)</div>
+        `;
+        card.appendChild(head);
+
+        if (f.error) {
+          const p = document.createElement("div");
+          p.className = "status error";
+          p.textContent = f.error;
+          card.appendChild(p);
+        } else if (f.artifacts.length === 0) {
+          const p = document.createElement("div");
+          p.className = "planet-meta";
+          p.textContent = "No artifacts detected in this screenshot.";
+          card.appendChild(p);
+        } else {
+          const table = document.createElement("table");
+          table.innerHTML = `
+            <thead>
+              <tr><th>Type</th><th>Level</th><th>Boost</th><th>QS Tech</th></tr>
+            </thead>
+            <tbody>
+              ${f.artifacts.map((a) => {
+                let qsHtml = `<span class="pill-none">—</span>`;
+                if (a.qs_polarity) {
+                  const cls = a.qs_polarity === "Light" ? "pill-light" : "pill-dark";
+                  qsHtml = `<span class="pill ${cls}">${escapeHtml(a.qs_polarity)} QS: ${escapeHtml(a.qs_tech || "Unknown")}</span>`;
+                }
+                return `
+                  <tr>
+                    <td>${escapeHtml(a.type)}</td>
+                    <td>Lvl ${a.level}</td>
+                    <td><span class="pill pill-boost">+${a.boost_pct}%</span></td>
+                    <td>${qsHtml}</td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          `;
+          card.appendChild(table);
+        }
+
+        if (f.debug_image) {
+          const det = document.createElement("details");
+          det.className = "debug-details";
+          det.innerHTML = `<summary>Show annotated verification screenshot</summary><img src="${f.debug_image}" alt="Debug overlay" />`;
+          card.appendChild(det);
+        }
+
+        planetResults.appendChild(card);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(discordOutput.value);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => (copyBtn.textContent = orig), 1500);
+      } catch {
+        discordOutput.select();
+        document.execCommand("copy");
+      }
+    });
+  </script>
+</body>
+</html>

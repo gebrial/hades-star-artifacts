@@ -11,7 +11,24 @@ Lightweight local tool that reads **Shipments** screenshots (Android or Steam) u
 
 ---
 
-## Setup
+## Web UI — Static GitHub Pages (`docs/`)
+
+The `docs/` folder is a **100% static, browser-only** version (no server required; images never leave your device):
+- Uses **Tesseract.js (WebAssembly)** for OCR and pure HTML5 `<canvas>` math for QS badge polarity & 60-icon silhouette matching.
+- Supports multi-file upload from your phone gallery, drag-and-drop, and `Ctrl+V` clipboard paste on PC/Steam.
+- To publish on GitHub Pages: **Repository Settings → Pages → Source: Deploy from a branch → `main` / `/docs`**.
+  - *Note:* GitHub Free only allows GitHub Pages on **public** repos (private repos require GitHub Pro, or you can deploy the `docs/` folder to Cloudflare Pages / Netlify for free).
+
+## Web UI — Local Python Server (`web_app.py`)
+
+If you want the faster **RapidOCR** backend (and access from your phone over home Wi-Fi without publishing anything):
+
+```powershell
+.\.venv\Scripts\python.exe web_app.py
+```
+Open `http://localhost:8000` on your PC, or the printed `http://<LAN-IP>:8000` URL on your phone.
+
+## Setup (CLI / Local Server)
 
 ```powershell
 python -m venv .venv

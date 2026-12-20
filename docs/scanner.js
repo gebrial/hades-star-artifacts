@@ -1,0 +1,728 @@
+/**
+ * Hades' Star: Dark Nebula — 100% Client-Side Artifact Scanner
+ *
+ * Runs completely in the browser (GitHub Pages compatible, zero backend):
+ *  - Tesseract.js (WASM) for Shipments text: planet name, artifact type, level, boost %
+ *  - Pure Canvas / Float32Array computer vision for QS badge detection, Light vs Dark
+ *    classification, and polarity-invariant 32x32 silhouette matching against all 60
+ *    HadesSpace module icons.
+ */
+
+const ARTIFACT_TYPE_RE =
+  /\b(MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT)\s*ARTIFACT\b/i;
+const LEVEL_RE = /\bLEVEL\s*(\d{1,2})\b/i;
+const BOOST_RE = /(\d{2,4})\s*%/;
+
+const TYPE_ORDER = {
+  Weapon: 0,
+  Shield: 1,
+  Combat: 2,
+  Drone: 3,
+  Miner: 4,
+  Trade: 5,
+  Support: 6,
+  Transport: 7,
+};
+
+let qsTemplatesPromise = null;
+let ocrWorkerPromise = null;
+
+// ---------------------------------------------------------------------------
+// 1. Silhouette math (exact JS port of hs_arts.py)
+// ---------------------------------------------------------------------------
+
+function percentile(arr, p) {
+  if (!arr.length) return 0;
+  const sorted = Float32Array.from(arr).sort();
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((p / 100) * (sorted.length - 1))));
+  return sorted[idx];
+}
+
+function resizeBilinear(src, sw, sh, dw, dh) {
+  const dst = new Float32Array(dw * dh);
+  const scaleX = sw / dw;
+  const scaleY = sh / dh;
+  for (let y = 0; y < dh; y++) {
+    const sy = Math.min(sh - 1, (y + 0.5) * scaleY - 0.5);
+    const y0 = Math.max(0, Math.floor(sy));
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const fy = Math.max(0, sy - y0);
+    for (let x = 0; x < dw; x++) {
+      const sx = Math.min(sw - 1, (x + 0.5) * scaleX - 0.5);
+      const x0 = Math.max(0, Math.floor(sx));
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const fx = Math.max(0, sx - x0);
+      const v00 = src[y0 * sw + x0];
+      const v10 = src[y0 * sw + x1];
+      const v01 = src[y1 * sw + x0];
+      const v11 = src[y1 * sw + x1];
+      const top = v00 + (v10 - v00) * fx;
+      const bot = v01 + (v11 - v01) * fx;
+      dst[y * dw + x] = top + (bot - top) * fy;
+    }
+  }
+  return dst;
+}
+
+function normalizeForegroundCanvas(fg, w, h) {
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (fg[y * w + x] > 0.2) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  let cw = w, ch = h, cropped = fg;
+  if (maxX >= minX && maxY >= minY) {
+    cw = maxX - minX + 1;
+    ch = maxY - minY + 1;
+    cropped = new Float32Array(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        cropped[y * cw + x] = fg[(minY + y) * w + (minX + x)];
+      }
+    }
+  }
+
+  const side = Math.max(cw, ch, 1);
+  const pad = Math.round(side * 0.15);
+  const full = side + 2 * pad;
+  const canvas = new Float32Array(full * full);
+  const ox = pad + Math.floor((side - cw) / 2);
+  const oy = pad + Math.floor((side - ch) / 2);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      canvas[(oy + y) * full + (ox + x)] = cropped[y * cw + x];
+    }
+  }
+  return resizeBilinear(canvas, full, full, 32, 32);
+}
+
+function nccScore(a, b) {
+  const n = a.length;
+  let meanA = 0, meanB = 0;
+  for (let i = 0; i < n; i++) {
+    meanA += a[i];
+    meanB += b[i];
+  }
+  meanA /= n;
+  meanB /= n;
+  let num = 0, denA = 0, denB = 0;
+  for (let i = 0; i < n; i++) {
+    const da = a[i] - meanA;
+    const db = b[i] - meanB;
+    num += da * db;
+    denA += da * da;
+    denB += db * db;
+  }
+  const denom = Math.sqrt(denA * denB);
+  return denom > 1e-6 ? num / denom : 0;
+}
+
+function rgbaToGray(data, w, h) {
+  const gray = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+    gray[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+  }
+  return gray;
+}
+
+function badgeGrayToSilhouette(gray, w, h, isLight) {
+  const pad = Math.max(2, Math.floor(Math.min(w, h) / 8));
+  let x0 = 0, y0 = 0, cw = w, ch = h;
+  if (w > pad * 2 + 4 && h > pad * 2 + 4) {
+    x0 = pad;
+    y0 = pad;
+    cw = w - pad * 2;
+    ch = h - pad * 2;
+  }
+  const inner = new Float32Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const v = gray[(y0 + y) * w + (x0 + x)];
+      inner[y * cw + x] = isLight ? 255 - v : v;
+    }
+  }
+  const base = percentile(inner, isLight ? 20 : 25);
+  let maxVal = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const v = Math.max(0, inner[i] - base);
+    inner[i] = v;
+    if (v > maxVal) maxVal = v;
+  }
+  if (maxVal > 1e-3) {
+    for (let i = 0; i < inner.length; i++) inner[i] /= maxVal;
+  }
+  return normalizeForegroundCanvas(inner, cw, ch);
+}
+
+function inferBadgePolarity(gray) {
+  if (!gray.length) return null;
+  let sum = 0;
+  for (let i = 0; i < gray.length; i++) sum += gray[i];
+  const mean = sum / gray.length;
+  let vsum = 0;
+  for (let i = 0; i < gray.length; i++) {
+    const d = gray[i] - mean;
+    vsum += d * d;
+  }
+  const std = Math.sqrt(vsum / gray.length);
+  const p15 = percentile(gray, 15);
+  const p85 = percentile(gray, 85);
+
+  if (mean >= 120 && p85 >= 180) return "Light";
+  if (std >= 5.0 && p15 <= 24.0) return "Dark";
+  return null;
+}
+
+function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
+  const x0 = Math.max(0, Math.min(Math.round(sx0), imgW - 1));
+  const y0 = Math.max(0, Math.min(Math.round(sy0), imgH - 1));
+  const x1 = Math.max(x0 + 1, Math.min(Math.round(sx1), imgW));
+  const y1 = Math.max(y0 + 1, Math.min(Math.round(sy1), imgH));
+  const sw = x1 - x0;
+  const sh = y1 - y0;
+  if (sw < 12 || sh < 12) return null;
+
+  const imgData = ctx.getImageData(x0, y0, sw, sh).data;
+  const gray = rgbaToGray(imgData, sw, sh);
+
+  function extractSubGray(bx0, by0, bx1, by1) {
+    const bw = bx1 - bx0;
+    const bh = by1 - by0;
+    const sub = new Float32Array(bw * bh);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        sub[y * bw + x] = gray[(by0 + y) * sw + (bx0 + x)];
+      }
+    }
+    return { sub, bw, bh };
+  }
+
+  // 1. Check Light QS badge (bright white rounded square)
+  let lCount = 0, lx0 = sw, ly0 = sh, lx1 = -1, ly1 = -1;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      if (gray[y * sw + x] >= 205) {
+        lCount++;
+        if (x < lx0) lx0 = x;
+        if (x > lx1) lx1 = x;
+        if (y < ly0) ly0 = y;
+        if (y > ly1) ly1 = y;
+      }
+    }
+  }
+  if (lCount >= sw * sh * 0.12) {
+    const bw = lx1 - lx0 + 1;
+    const bh = ly1 - ly0 + 1;
+    if (bw >= 14 && bh >= 14 && bw / bh >= 0.65 && bw / bh <= 1.55) {
+      const { sub } = extractSubGray(lx0, ly0, lx1 + 1, ly1 + 1);
+      if (inferBadgePolarity(sub) === "Light") {
+        return {
+          bbox: [x0 + lx0, y0 + ly0, x0 + lx1 + 1, y0 + ly1 + 1],
+          polarity: "Light",
+          gray: sub,
+          w: bw,
+          h: bh,
+        };
+      }
+    }
+  }
+
+  // 2. Check Dark QS badge (black rounded square darker than panel)
+  let dCount = 0, dx0 = sw, dy0 = sh, dx1 = -1, dy1 = -1;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      if (gray[y * sw + x] <= 22) {
+        dCount++;
+        if (x < dx0) dx0 = x;
+        if (x > dx1) dx1 = x;
+        if (y < dy0) dy0 = y;
+        if (y > dy1) dy1 = y;
+      }
+    }
+  }
+  if (dCount >= sw * sh * 0.12) {
+    const bw = dx1 - dx0 + 1;
+    const bh = dy1 - dy0 + 1;
+    if (bw >= 14 && bh >= 14 && bw / bh >= 0.65 && bw / bh <= 1.55) {
+      const { sub } = extractSubGray(dx0, dy0, dx1 + 1, dy1 + 1);
+      if (inferBadgePolarity(sub) === "Dark") {
+        return {
+          bbox: [x0 + dx0, y0 + dy0, x0 + dx1 + 1, y0 + dy1 + 1],
+          polarity: "Dark",
+          gray: sub,
+          w: bw,
+          h: bh,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Load 60 HadesSpace QS Icons from ./qs_icons/
+// ---------------------------------------------------------------------------
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Failed to load image: ${url}`));
+    img.src = url;
+  });
+}
+
+export function loadQsTemplates(basePath = "qs_icons") {
+  if (qsTemplatesPromise) return qsTemplatesPromise;
+  qsTemplatesPromise = (async () => {
+    const resp = await fetch(`${basePath}/manifest.json`);
+    if (!resp.ok) throw new Error(`Failed to load ${basePath}/manifest.json`);
+    const manifest = await resp.json();
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    const templates = [];
+    await Promise.all(
+      (manifest.modules || []).map(async (entry) => {
+        try {
+          const img = await loadImage(`${basePath}/${entry.icon}`);
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          const fg = new Float32Array(canvas.width * canvas.height);
+          for (let i = 0, p = 0; i < fg.length; i++, p += 4) {
+            const alpha = data[p + 3] / 255;
+            const luma = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) / 255;
+            fg[i] = alpha * Math.max(luma, 0.5);
+          }
+          templates.push({
+            id: entry.id,
+            name: entry.name,
+            artifactType: entry.artifact_type || null,
+            qsEnabled: Boolean(entry.light_qs || entry.dark_qs),
+            silhouette: normalizeForegroundCanvas(fg, canvas.width, canvas.height),
+          });
+        } catch (err) {
+          console.warn("Skipping icon", entry.icon, err);
+        }
+      })
+    );
+    return templates;
+  })();
+  return qsTemplatesPromise;
+}
+
+function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, threshold = 0.60) {
+  if (!templates.length) return { name: null, score: 0 };
+  const sil = badgeGrayToSilhouette(badgeGray, bw, bh, polarity === "Light");
+  let bestName = null;
+  let bestRaw = -1;
+  let bestRank = -1;
+  for (const t of templates) {
+    const raw = nccScore(sil, t.silhouette);
+    let bonus = 0;
+    if (t.qsEnabled) bonus += 0.04;
+    if (artifactType && t.artifactType && t.artifactType.toLowerCase() === artifactType.toLowerCase()) {
+      bonus += 0.04;
+    }
+    const rank = raw + bonus;
+    if (rank > bestRank) {
+      bestRank = rank;
+      bestRaw = raw;
+      bestName = t.name;
+    }
+  }
+  return bestRaw >= threshold
+    ? { name: bestName, score: bestRaw }
+    : { name: null, score: bestRaw };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Tesseract.js Worker + Contrast-Boosted Preprocessing
+// ---------------------------------------------------------------------------
+
+async function getOcrWorker(onProgress) {
+  if (!ocrWorkerPromise) {
+    ocrWorkerPromise = (async () => {
+      if (typeof Tesseract === "undefined") {
+        throw new Error("Tesseract.js failed to load from CDN.");
+      }
+      if (onProgress) onProgress("Loading OCR engine (first visit downloads ~12 MB)...");
+      const worker = await Tesseract.createWorker("eng", 1, {
+        logger: (m) => {
+          if (onProgress && m.status && typeof m.progress === "number") {
+            const pct = Math.round(m.progress * 100);
+            if (m.status.includes("loading") || m.status.includes("initializing")) {
+              onProgress(`OCR: ${m.status} (${pct}%)`);
+            }
+          }
+        },
+      });
+      return worker;
+    })();
+  }
+  return ocrWorkerPromise;
+}
+
+function buildPreprocessedOcrCanvas(srcCanvas) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const dst = document.createElement("canvas");
+  dst.width = w;
+  dst.height = h;
+  const sctx = srcCanvas.getContext("2d", { willReadFrequently: true });
+  const dctx = dst.getContext("2d", { willReadFrequently: true });
+  const img = sctx.getImageData(0, 0, w, h);
+  const d = img.data;
+
+  // Invert dark-mode UI to crisp dark text on white background for Tesseract
+  for (let i = 0; i < d.length; i += 4) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    // Stretch [35..200] -> [255..0]
+    let v = 255 - ((g - 35) * 255) / (200 - 35);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    d[i] = d[i + 1] = d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+  dctx.putImageData(img, 0, 0);
+  return dst;
+}
+
+function extractOcrBoxes(ocrResult) {
+  const boxes = [];
+  const lines = ocrResult?.data?.lines || [];
+  for (const line of lines) {
+    const text = (line.text || "").trim();
+    if (!text || !line.bbox) continue;
+    const { x0, y0, x1, y1 } = line.bbox;
+    boxes.push({
+      x0, y0, x1, y1,
+      cx: (x0 + x1) / 2,
+      cy: (y0 + y1) / 2,
+      w: Math.max(1, x1 - x0),
+      h: Math.max(1, y1 - y0),
+      text,
+      score: (line.confidence || 0) / 100,
+    });
+  }
+  // Also include individual words that match boost % (in case Tesseract merged a row into one line)
+  const words = ocrResult?.data?.words || [];
+  for (const word of words) {
+    const text = (word.text || "").trim();
+    if (!text || !word.bbox) continue;
+    if (BOOST_RE.test(text)) {
+      const { x0, y0, x1, y1 } = word.bbox;
+      boxes.push({
+        x0, y0, x1, y1,
+        cx: (x0 + x1) / 2,
+        cy: (y0 + y1) / 2,
+        w: Math.max(1, x1 - x0),
+        h: Math.max(1, y1 - y0),
+        text,
+        score: (word.confidence || 0) / 100,
+        isWord: true,
+      });
+    }
+  }
+  return boxes;
+}
+
+function extractPlanetName(boxes) {
+  const ship = boxes.find((b) => !b.isWord && b.text.toUpperCase() === "SHIPMENTS");
+  if (!ship) return null;
+  const cands = boxes.filter(
+    (b) =>
+      !b.isWord &&
+      b.y0 >= ship.y1 - 5 &&
+      b.y0 <= ship.y1 + ship.h * 2.5 &&
+      !["SHIPMENT", "DESTINATION", "REWARD"].includes(b.text.toUpperCase()) &&
+      !/^\d+\/\d+$/.test(b.text)
+  );
+  if (!cands.length) return null;
+  cands.sort((a, b) => Math.abs(a.cx - ship.cx) - Math.abs(b.cx - ship.cx));
+  return cands[0].text;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Main Screenshot Parser + Debug Overlay Renderer
+// ---------------------------------------------------------------------------
+
+function capitalize(s) {
+  return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s;
+}
+
+export async function scanScreenshotFile(file, templates, { includeDebug = true, onProgress } = {}) {
+  const bitmap = await createImageBitmap(file);
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = bitmap.width;
+  srcCanvas.height = bitmap.height;
+  const ctx = srcCanvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+
+  const ocrCanvas = buildPreprocessedOcrCanvas(srcCanvas);
+  const worker = await getOcrWorker(onProgress);
+  const ocrResult = await worker.recognize(ocrCanvas);
+  const boxes = extractOcrBoxes(ocrResult);
+  const planet = extractPlanetName(boxes);
+
+  // 1. Anchor on '<TYPE> ARTIFACT' lines
+  const anchors = [];
+  for (const b of boxes) {
+    if (b.isWord) continue;
+    const m = ARTIFACT_TYPE_RE.exec(b.text);
+    if (m) {
+      anchors.push({ box: b, type: capitalize(m[1]) });
+    }
+  }
+  anchors.sort((a, b) => a.box.y0 - b.box.y0);
+
+  if (!anchors.length) {
+    return {
+      filename: file.name,
+      planet,
+      count: 0,
+      artifacts: [],
+      debugImage: includeDebug ? srcCanvas.toDataURL("image/jpeg", 0.84) : null,
+    };
+  }
+
+  let rowStep;
+  if (anchors.length >= 2) {
+    const diffs = [];
+    for (let i = 0; i < anchors.length - 1; i++) {
+      diffs.push(anchors[i + 1].box.y0 - anchors[i].box.y0);
+    }
+    diffs.sort((a, b) => a - b);
+    rowStep = diffs[Math.floor(diffs.length / 2)];
+  } else {
+    rowStep = anchors[0].box.h * 5.2;
+  }
+
+  const detections = [];
+
+  for (const { box: anchor, type: artType } of anchors) {
+    const rowTop = Math.round(anchor.y0 - rowStep * 0.15);
+    const rowBot = Math.round(anchor.y0 + rowStep * 0.90);
+
+    // 2. Level
+    let level = 0;
+    const lvlCands = boxes
+      .filter(
+        (b) =>
+          !b.isWord &&
+          b.y0 >= anchor.y0 &&
+          b.y0 <= anchor.y1 + anchor.h * 2.0 &&
+          Math.abs(b.x0 - anchor.x0) <= anchor.w * 0.6
+      )
+      .sort((a, b) => a.y0 - b.y0);
+    for (const b of lvlCands) {
+      const m = LEVEL_RE.exec(b.text);
+      if (m) {
+        level = parseInt(m[1], 10);
+        break;
+      }
+    }
+
+    // 3. Boost % (prefer word-level box so coordinates tightly hug the % pill)
+    let boostPct = 0;
+    let boostBox = null;
+    const boostCands = boxes.filter(
+      (b) =>
+        b.x0 > anchor.x1 * 0.95 &&
+        b.cy >= rowTop &&
+        b.cy <= rowBot &&
+        BOOST_RE.test(b.text)
+    );
+    if (boostCands.length) {
+      const targetY = anchor.y0 + rowStep * 0.65;
+      boostCands.sort((a, b) => {
+        // Prefer word-level tight box if both match
+        if (Boolean(a.isWord) !== Boolean(b.isWord)) return a.isWord ? -1 : 1;
+        return Math.abs(a.cy - targetY) - Math.abs(b.cy - targetY);
+      });
+      boostBox = boostCands[0];
+      const m = BOOST_RE.exec(boostBox.text);
+      if (m) boostPct = parseInt(m[1], 10);
+    }
+
+    // 4. QS Badge detection & silhouette match
+    let qsPolarity = null;
+    let qsTech = null;
+    let qsScore = null;
+    let qsBadgeBbox = null;
+
+    if (boostBox) {
+      const ph = Math.max(20, boostBox.h);
+      const sx0 = boostBox.x1 - ph * 1.25;
+      const sx1 = boostBox.x1 + ph * 0.45;
+      const sy0 = boostBox.y0 - ph * 1.95;
+      const sy1 = boostBox.y0 - ph * 0.15;
+
+      const found = tightenBadgeBox(ctx, srcCanvas.width, srcCanvas.height, sx0, sy0, sx1, sy1);
+      if (found) {
+        qsBadgeBbox = found.bbox;
+        qsPolarity = found.polarity;
+        const match = matchQsTech(found.gray, found.w, found.h, qsPolarity, templates, artType);
+        qsScore = Number(match.score.toFixed(3));
+        qsTech = match.name || "Unknown";
+      }
+    }
+
+    const rowRight = Math.max(
+      anchor.x1,
+      boostBox ? boostBox.x1 : anchor.x1,
+      qsBadgeBbox ? qsBadgeBbox[2] : anchor.x1
+    );
+
+    detections.push({
+      type: artType,
+      level,
+      boost_pct: boostPct,
+      qs_polarity: qsPolarity,
+      qs_tech: qsTech,
+      qs_match_score: qsScore,
+      rowBbox: [anchor.x0, Math.max(0, rowTop), rowRight, rowBot],
+      qsBadgeBbox,
+    });
+  }
+
+  let debugImage = null;
+  if (includeDebug) {
+    debugImage = renderDebugOverlay(srcCanvas, detections);
+  }
+
+  return {
+    filename: file.name,
+    planet,
+    count: detections.length,
+    artifacts: detections,
+    debugImage,
+  };
+}
+
+function renderDebugOverlay(srcCanvas, detections) {
+  const maxDim = 1200;
+  const scale = Math.min(1, maxDim / Math.max(srcCanvas.width, srcCanvas.height));
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(srcCanvas.width * scale));
+  out.height = Math.max(1, Math.round(srcCanvas.height * scale));
+  const ctx = out.getContext("2d");
+  ctx.drawImage(srcCanvas, 0, 0, out.width, out.height);
+
+  ctx.lineWidth = 2;
+  ctx.font = "600 13px system-ui, sans-serif";
+
+  for (const d of detections) {
+    const [rx0, ry0, rx1, ry1] = d.rowBbox.map((v) => v * scale);
+    const color = d.qs_polarity ? "#ffd54f" : "#69f0ae";
+    ctx.strokeStyle = color;
+    ctx.strokeRect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+
+    if (d.qsBadgeBbox) {
+      const [bx0, by0, bx1, by1] = d.qsBadgeBbox.map((v) => v * scale);
+      ctx.strokeStyle = d.qs_polarity === "Light" ? "#ffffff" : "#ff66e0";
+      ctx.strokeRect(bx0 - 2, by0 - 2, bx1 - bx0 + 4, by1 - by0 + 4);
+    }
+
+    let tag = `${d.type} L${d.level} +${d.boost_pct}%`;
+    if (d.qs_polarity) tag += ` [${d.qs_polarity} QS: ${d.qs_tech}]`;
+    const ty = Math.max(16, ry0 - 5);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0,0,0,0.85)";
+    ctx.strokeText(tag, rx0, ty);
+    ctx.fillStyle = color;
+    ctx.fillText(tag, rx0, ty);
+    ctx.lineWidth = 2;
+  }
+
+  return out.toDataURL("image/jpeg", 0.84);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Aggregation & Discord Trade Message Formatter
+// ---------------------------------------------------------------------------
+
+export function aggregateArtifacts(fileResults) {
+  const map = new Map();
+  for (const f of fileResults) {
+    for (const a of f.artifacts || []) {
+      const key = JSON.stringify([a.type, a.level, a.boost_pct, a.qs_polarity || "", a.qs_tech || ""]);
+      if (!map.has(key)) {
+        map.set(key, {
+          type: a.type,
+          level: a.level,
+          boost_pct: a.boost_pct,
+          qs_polarity: a.qs_polarity,
+          qs_tech: a.qs_tech,
+          qty: 0,
+        });
+      }
+      map.get(key).qty += 1;
+    }
+  }
+  const items = Array.from(map.values());
+  items.sort((a, b) => {
+    if (a.level !== b.level) return b.level - a.level;
+    const qa = a.qs_polarity ? 0 : 1;
+    const qb = b.qs_polarity ? 0 : 1;
+    if (qa !== qb) return qa - qb;
+    if (a.boost_pct !== b.boost_pct) return b.boost_pct - a.boost_pct;
+    const ta = TYPE_ORDER[a.type] ?? 99;
+    const tb = TYPE_ORDER[b.type] ?? 99;
+    if (ta !== tb) return ta - tb;
+    return `${a.qs_polarity || ""}:${a.qs_tech || ""}`.localeCompare(`${b.qs_polarity || ""}:${b.qs_tech || ""}`);
+  });
+  return items;
+}
+
+function formatItem(item) {
+  const details = [];
+  if (item.boost_pct > 0) details.push(`+${item.boost_pct}%`);
+  if (item.qs_polarity) {
+    const tech = item.qs_tech ? `: ${item.qs_tech}` : "";
+    details.push(`${item.qs_polarity} QS${tech}`);
+  }
+  const d = details.length ? ` (${details.join(", ")})` : "";
+  return `${item.qty}x ${item.type}${d}`;
+}
+
+export function formatDiscordMessage(aggregated, { style = "compact", want = "", ign = "", note = "" } = {}) {
+  const total = aggregated.reduce((acc, it) => acc + it.qty, 0);
+  if (total === 0) return "No artifacts detected.";
+
+  const byLevel = new Map();
+  for (const it of aggregated) {
+    if (!byLevel.has(it.level)) byLevel.set(it.level, []);
+    byLevel.get(it.level).push(it);
+  }
+  const levels = Array.from(byLevel.keys()).sort((a, b) => b - a);
+  const lines = [];
+  const ignClean = ign.trim();
+  lines.push(`**[WTS] Artifacts (${total} total)**${ignClean ? ` — IGN: \`${ignClean}\`` : ""}`);
+
+  for (const lvl of levels) {
+    const items = byLevel.get(lvl);
+    const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
+    if (style === "detailed") {
+      const lvlTotal = items.reduce((a, b) => a + b.qty, 0);
+      lines.push(`• **${label}** (${lvlTotal}):`);
+      for (const it of items) lines.push(`  - ${formatItem(it)}`);
+    } else {
+      lines.push(`• **${label}:** ${items.map(formatItem).join(", ")}`);
+    }
+  }
+  if (want.trim()) lines.push(`**[WTB]** ${want.trim()}`);
+  if (note.trim()) lines.push(note.trim());
+  return lines.join("\n");
+}
