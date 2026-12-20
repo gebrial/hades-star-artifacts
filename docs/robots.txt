@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://www.gebrial.ca/hades-star-artifacts/sitemap.xml

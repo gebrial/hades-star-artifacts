@@ -3,7 +3,35 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Hades' Star Artifact Scanner</title>
+  <title>Hades' Star: Dark Nebula Artifact Scanner — Screenshot to Discord Trade List</title>
+  <meta name="description" content="Free browser-based artifact scanner for Hades' Star: Dark Nebula. Upload planet Shipments or Artifact Storage Station screenshots (Android or Steam) to count artifact levels, boost percentages, and Light/Dark Quantum Star (QS) techs and copy a formatted Discord trade post." />
+  <meta name="theme-color" content="#0b1019" />
+  <link rel="canonical" href="https://www.gebrial.ca/hades-star-artifacts/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Hades' Star Artifact Scanner" />
+  <meta property="og:title" content="Hades' Star: Dark Nebula Artifact Scanner" />
+  <meta property="og:description" content="Turn planet Shipments &amp; Artifact Storage Station screenshots into clean, glanceable Discord trade lists — with boost % and Light/Dark Quantum Star tech detection. 100% in-browser." />
+  <meta property="og:url" content="https://www.gebrial.ca/hades-star-artifacts/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="Hades' Star: Dark Nebula Artifact Scanner" />
+  <meta name="twitter:description" content="Turn Hades' Star: Dark Nebula screenshots into formatted Discord artifact trade posts. Detects level, boost %, and Light/Dark QS tech in-browser." />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Hades' Star: Dark Nebula Artifact Scanner",
+    "url": "https://www.gebrial.ca/hades-star-artifacts/",
+    "applicationCategory": "GameApplication",
+    "operatingSystem": "Any (Web Browser)",
+    "isAccessibleForFree": true,
+    "description": "Client-side OCR and computer-vision tool that parses Hades' Star: Dark Nebula planet Shipments and Artifact Storage Station screenshots into formatted Discord trade listings, including artifact level, boost percentage, and Light/Dark Quantum Star tech.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     :root {
@@ -166,6 +194,19 @@
       border-radius: 8px; border: 1px solid var(--border);
     }
     .hidden { display: none; }
+    footer.info-footer {
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.84rem;
+      line-height: 1.55;
+    }
+    footer.info-footer a { color: var(--accent); text-decoration: none; }
+    footer.info-footer a:hover { text-decoration: underline; }
+    footer.info-footer details { margin-bottom: 10px; }
+    footer.info-footer summary { cursor: pointer; color: var(--text); font-weight: 500; }
+    footer.info-footer ul { margin: 8px 0 0 18px; padding: 0; }
   </style>
 </head>
 <body>
@@ -230,6 +271,22 @@
       <textarea id="discordOutput" class="discord-box"></textarea>
       <div id="planetResults"></div>
     </section>
+
+    <footer class="info-footer">
+      <details>
+        <summary>How it works &amp; supported Hades' Star: Dark Nebula screens</summary>
+        <ul>
+          <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
+          <li><strong>Artifact Storage Station:</strong> Reads stored artifact cards (including scrolled rows), level badges, boost %, and Light/Dark QS tech badges.</li>
+          <li><strong>Privacy:</strong> Everything runs 100% locally in your browser using WebAssembly OCR and HTML5 Canvas — screenshots are never uploaded to any server.</li>
+          <li><strong>Discord-ready formats:</strong> Switch instantly between Scannable (color-coded emoji list), Table (aligned columns), and Compact (1 line per level).</li>
+        </ul>
+      </details>
+      <div>
+        Open source on <a href="https://github.com/gebrial/hades-star-artifacts" target="_blank" rel="noopener">GitHub</a> •
+        Module icons &amp; game data sourced from <a href="https://userxinos.github.io/HadesSpace/" target="_blank" rel="noopener">HadesSpace</a>.
+      </div>
+    </footer>
   </div>
 
   <script type="module">
