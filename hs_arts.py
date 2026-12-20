@@ -372,7 +372,7 @@ def match_qs_tech(
     badge_bgr: np.ndarray,
     polarity: str,
     templates: Sequence[QsIconTemplate],
-    threshold: float = 0.62,
+    threshold: float = 0.45,
     artifact_type: str | None = None,
 ) -> tuple[str | None, float]:
     """Match a cropped QS badge against known tech silhouettes."""
@@ -384,20 +384,21 @@ def match_qs_tech(
     best_rank = -1.0
     for tmpl in templates:
         raw = float(cv2.matchTemplate(sil, tmpl.silhouette, cv2.TM_CCOEFF_NORMED)[0, 0])
-        # Gentle prior for QS-enabled modules and matching artifact category
+        if raw < threshold:
+            continue
         bonus = 0.0
         if tmpl.qs_enabled:
-            bonus += 0.04
+            bonus += 0.06
         if artifact_type and tmpl.artifact_type and tmpl.artifact_type.lower() == artifact_type.lower():
-            bonus += 0.04
+            bonus += 0.06
         rank = raw + bonus
         if rank > best_rank:
             best_rank = rank
             best_raw = raw
             best_name = tmpl.display_name
-    if best_raw >= threshold:
+    if best_name is not None:
         return best_name, best_raw
-    return None, best_raw
+    return None, 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -496,13 +497,36 @@ def infer_high_level_from_hex_ring(img_bgr: np.ndarray, pill_cx: float, pill_y1:
         return int((patch.max(axis=2) >= 220).sum())
 
     v12, v4, v6, v8 = bright_count(0), bright_count(120), bright_count(180), bright_count(240)
-    if v12 + v4 + v6 + v8 < 260:
+    patch_area = (half * 2 + 1) * (half * 2 + 1)
+    if (v12 + v4 + v6 + v8) / max(1, patch_area * 4) < 0.14:
         return 0
     if v6 < 0.78 * min(v4, v8):
         return 11
     if v12 >= 0.62 * v6:
         return 10
     return 9
+
+
+def find_storage_boost_pills(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Find hollow mint-green bordered '+ NNN%' pills in Storage Station screenshots."""
+    img_h, img_w = img_bgr.shape[:2]
+    b, g, r = img_bgr[:, :, 0].astype(int), img_bgr[:, :, 1].astype(int), img_bgr[:, :, 2].astype(int)
+    mask = ((g >= 145) & (b >= 115) & (g >= r + 15)).astype(np.uint8)
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=1)
+    num, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+
+    min_dim = min(img_w, img_h)
+    min_w, max_w = max(48, int(round(min_dim * 0.06))), max(200, int(round(min_dim * 0.30)))
+    min_h, max_h = max(20, int(round(min_dim * 0.024))), max(90, int(round(min_dim * 0.12)))
+
+    pills: list[tuple[int, int, int, int]] = []
+    for i in range(1, num):
+        x, y, w, h, area = (int(stats[i, j]) for j in range(5))
+        ratio = w / max(h, 1)
+        if min_w <= w <= max_w and min_h <= h <= max_h and 1.6 <= ratio <= 3.3 and area < w * h * 0.65:
+            pills.append((x, y, x + w, y + h))
+    pills.sort(key=lambda p: (round(p[1] / 40), p[0]))
+    return pills
 
 
 def read_storage_card_level(img_bgr: np.ndarray, pill_x0: float, pill_y1: float, pw: float) -> int:
@@ -547,38 +571,49 @@ def parse_storage_station(
     boxes: Sequence[OcrBox],
     qs_templates: Sequence[QsIconTemplate],
     *,
-    qs_threshold: float = 0.62,
+    qs_threshold: float = 0.45,
     unknown_dir: Path | None = None,
     unknown_cache: list[tuple[str, np.ndarray, Path]] | None = None,
 ) -> tuple[str | None, list[DetectedArtifact]]:
     """Parse Artifact Storage Station card grid screenshots."""
     img_h, img_w = img_bgr.shape[:2]
-    pill_boxes = [b for b in boxes if BOOST_PATTERN.search(b.text)]
-    pill_boxes.sort(key=lambda b: (round(b.y0 / 40), b.x0))
+    # Use visual mint-bordered pill detection first (immune to missed '%' OCR), fall back to OCR pills
+    geom_pills = find_storage_boost_pills(img_bgr)
+    if geom_pills:
+        pill_rects = geom_pills
+    else:
+        ocr_pills = sorted((b for b in boxes if BOOST_PATTERN.search(b.text)), key=lambda b: (round(b.y0 / 40), b.x0))
+        pill_rects = [(b.x0, b.y0, b.x1, b.y1) for b in ocr_pills]
 
     results: list[DetectedArtifact] = []
     if unknown_cache is None:
         unknown_cache = []
 
-    for pill in pill_boxes:
-        m = BOOST_PATTERN.search(pill.text)
-        boost_pct = int(m.group(1)) if m else 0
-        pw = max(float(pill.w), float(pill.h) * 2.5)
-        px0 = pill.cx - pw / 2.0
-        px1 = pill.cx + pw / 2.0
+    for px0, py0, px1, py1 in pill_rects:
+        pw = max(float(px1 - px0), float(py1 - py0) * 2.0)
+        pill_cx = (px0 + px1) / 2.0
 
-        hx0 = max(0, int(round(pill.cx - pw * 0.55)))
-        hx1 = min(img_w, int(round(pill.cx + pw * 0.55)))
-        hy0 = max(0, int(round(pill.y1 + pw * 0.55)))
-        hy1 = min(img_h, int(round(pill.y1 + pw * 1.70)))
+        # Read boost % from matching OCR box overlapping this pill
+        boost_pct = 0
+        for ob in boxes:
+            if px0 - 15 <= ob.cx <= px1 + 15 and py0 - 10 <= ob.cy <= py1 + 10:
+                m = BOOST_PATTERN.search(ob.text)
+                if m:
+                    boost_pct = int(m.group(1))
+                    break
+
+        hx0 = max(0, int(round(pill_cx - pw * 0.50)))
+        hx1 = min(img_w, int(round(pill_cx + pw * 0.50)))
+        hy0 = max(0, int(round(py1 + pw * 0.38)))
+        hy1 = min(img_h, int(round(py1 + pw * 1.42)))
         art_type = classify_hexagon_artifact_type(img_bgr[hy0:hy1, hx0:hx1])
         if not art_type:
             continue
 
-        # Check existing OCR boxes first for the level badge, then fall back to cropped badge OCR
+        # Check existing OCR boxes first for the level badge, then cropped badge OCR, then hex ring fallback
         level = 0
-        lx0, lx1 = px0 - pw * 0.30, px0 + pw * 0.28
-        ly0, ly1 = pill.y1 + pw * 1.95, pill.y1 + pw * 2.65
+        lx0, lx1 = px0 - pw * 0.28, px0 + pw * 0.30
+        ly0, ly1 = py1 + pw * 1.65, py1 + pw * 2.40
         for ob in boxes:
             if lx0 <= ob.cx <= lx1 and ly0 <= ob.cy <= ly1 and re.fullmatch(r"\d{1,2}", ob.text):
                 val = int(ob.text)
@@ -586,19 +621,19 @@ def parse_storage_station(
                     level = val
                     break
         if level == 0:
-            level = read_storage_card_level(img_bgr, px0, float(pill.y1), pw)
+            level = read_storage_card_level(img_bgr, float(px0), float(py1), pw)
         if level == 0:
-            level = infer_high_level_from_hex_ring(img_bgr, pill.cx, float(pill.y1), pw)
+            level = infer_high_level_from_hex_ring(img_bgr, pill_cx, float(py1), pw)
 
         qs_polarity: str | None = None
         qs_tech: str | None = None
         qs_badge_bbox: tuple[int, int, int, int] | None = None
         qs_score: float | None = None
 
-        qx0 = int(round(px1 - pw * 0.28))
-        qx1 = int(round(px1 + pw * 0.36))
-        qy0 = int(round(pill.y1 + pw * 0.04))
-        qy1 = int(round(pill.y1 + pw * 0.74))
+        qx0 = int(round(px1 - pw * 0.34))
+        qx1 = int(round(px1 + pw * 0.25))
+        qy0 = int(round(py1 - (py1 - py0) * 0.08))
+        qy1 = int(round(py1 + pw * 0.58))
         found = tighten_badge_box(img_bgr, (qx0, qy0, qx1, qy1))
         if found is not None:
             qs_badge_bbox, qs_polarity = found
@@ -614,10 +649,10 @@ def parse_storage_station(
             qs_tech = matched_name or "Unknown"
 
         card_bbox = (
-            max(0, int(round(px0 - pw * 0.30))),
-            max(0, int(round(pill.y0 - 4))),
-            min(img_w, int(round(px1 + pw * 0.30))),
-            min(img_h, int(round(pill.y1 + pw * 2.65))),
+            max(0, int(round(px0 - pw * 0.22))),
+            max(0, int(round(py0 - 4))),
+            min(img_w, int(round(px1 + pw * 0.22))),
+            min(img_h, int(round(py1 + pw * 2.25))),
         )
         results.append(
             DetectedArtifact(
@@ -630,7 +665,7 @@ def parse_storage_station(
                 ),
                 planet="Artifact Storage Station",
                 row_bbox=card_bbox,
-                boost_bbox=(pill.x0, pill.y0, pill.x1, pill.y1),
+                boost_bbox=(px0, py0, px1, py1),
                 qs_badge_bbox=qs_badge_bbox,
                 qs_match_score=qs_score,
             )
@@ -643,14 +678,15 @@ def parse_shipments_screenshot(
     img_bgr: np.ndarray,
     qs_templates: Sequence[QsIconTemplate],
     *,
-    qs_threshold: float = 0.68,
+    qs_threshold: float = 0.45,
     unknown_dir: Path | None = None,
     unknown_cache: list[tuple[str, np.ndarray, Path]] | None = None,
 ) -> tuple[str | None, list[DetectedArtifact]]:
     """Parse all artifact rows from a Dark Nebula Shipments screenshot."""
     boxes = run_ocr(img_bgr)
     full_upper = " ".join(b.text.upper() for b in boxes)
-    if (
+    is_research_station = "RESEARCH" in full_upper and "STATION" in full_upper
+    if not is_research_station and (
         ("STORAGE" in full_upper and "STATION" in full_upper)
         or "STORED ARTIFACTS" in full_upper
         or "STOREDARTIFACTS" in full_upper
@@ -675,6 +711,15 @@ def parse_shipments_screenshot(
     anchors.sort(key=lambda pair: pair[0].y0)
 
     if not anchors:
+        if not is_research_station and find_storage_boost_pills(img_bgr):
+            return parse_storage_station(
+                img_bgr,
+                boxes,
+                qs_templates,
+                qs_threshold=qs_threshold,
+                unknown_dir=unknown_dir,
+                unknown_cache=unknown_cache,
+            )
         return planet, []
 
     # Estimate typical row height from spacing between consecutive anchors (or text height fallback)
@@ -776,8 +821,12 @@ def parse_shipments_screenshot(
                         unknown_path_str = str(reused_path)
                     else:
                         idx = len(unknown_cache) + 1
+                        u_dir = unknown_dir or (Path("qs_icons") / "unknown")
+                        u_file = u_dir / f"unknown_{idx}_{qs_polarity.lower()}.png"
+                        while u_file.exists():
+                            idx += 1
+                            u_file = u_dir / f"unknown_{idx}_{qs_polarity.lower()}.png"
                         u_label = f"Unknown #{idx}"
-                        u_file = (unknown_dir or Path("qs_icons") / "unknown") / f"unknown_{idx}_{qs_polarity.lower()}.png"
                         if unknown_dir is not None:
                             write_image_bgr(u_file, badge_patch)
                         unknown_cache.append((u_label, sil, u_file))
@@ -1327,7 +1376,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_common_scan_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--qs-icons-dir", default="qs_icons", help="Directory for named QS tech badge icons (default: qs_icons).")
-        p.add_argument("--qs-threshold", type=float, default=0.62, help="QS badge silhouette match threshold (default: 0.62).")
+        p.add_argument("--qs-threshold", type=float, default=0.45, help="QS badge silhouette match threshold (default: 0.45).")
         p.add_argument("--style", choices=["scannable", "table", "compact"], default="scannable", help="Discord message format style.")
         p.add_argument("--want", default=None, help="Optional WTB line, e.g. 'Lvl 11 Weapon (1:1)'.")
         p.add_argument("--ign", default=None, help="Optional in-game name for header.")

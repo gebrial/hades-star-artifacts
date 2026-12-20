@@ -141,6 +141,63 @@ async function run() {
       for (const r of p.rows) console.log("  ", r.join(" | "));
     }
 
+    // Strict assertions so regressions fail with non-zero exit code
+    if (!finalStatus.startsWith("Done")) {
+      throw new Error(`Expected Done status, got: "${finalStatus}"`);
+    }
+    const expectedByFile = {
+      "23305_arrakis.png": [
+        ["Miner", "Lvl 9", "+258%", "—"],
+        ["Combat", "Lvl 9", "+258%", "—"],
+        ["Drone", "Lvl 9", "+258%", "—"],
+        ["Combat", "Lvl 10", "+358%", "—"],
+        ["Shield", "Lvl 10", "+358%", "—"],
+        ["Weapon", "Lvl 11", "+258%", "—"],
+      ],
+      "23304_arrakis_1.png": [
+        ["Miner", "Lvl 9", "+258%", "—"],
+        ["Miner", "Lvl 11", "+258%", "—"],
+        ["Drone", "Lvl 11", "+360%", "Dark QS: Cerberus Drone"],
+      ],
+      "23303_gauss_1.png": [
+        ["Drone", "Lvl 9", "+258%", "—"],
+        ["Shield", "Lvl 11", "+258%", "—"],
+        ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
+      ],
+      "23309_storage_station.png": [
+        ["Shield", "Lvl 10", "+358%", "—"],
+        ["Drone", "Lvl 9", "+258%", "—"],
+        ["Combat", "Lvl 9", "+258%", "—"],
+        ["Combat", "Lvl 10", "+358%", "—"],
+      ],
+      "23311_storage_scrolled.png": [
+        ["Shield", "Lvl 10", "+358%", "—"],
+        ["Drone", "Lvl 9", "+258%", "—"],
+        ["Combat", "Lvl 9", "+258%", "—"],
+        ["Combat", "Lvl 10", "+358%", "—"],
+        ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
+        ["Drone", "Lvl 11", "+360%", "Dark QS: Cerberus Drone"],
+      ],
+    };
+
+    const failures = [];
+    for (const [fname, expRows] of Object.entries(expectedByFile)) {
+      const card = rowsText.find((c) => (c.meta || "").includes(fname));
+      if (!card) {
+        failures.push(`Missing result card for ${fname}`);
+        continue;
+      }
+      if (JSON.stringify(card.rows) !== JSON.stringify(expRows)) {
+        failures.push(
+          `Mismatch in ${fname}:\n  expected: ${JSON.stringify(expRows)}\n  actual:   ${JSON.stringify(card.rows)}`
+        );
+      }
+    }
+    if (failures.length) {
+      throw new Error("E2E assertions failed:\n" + failures.join("\n"));
+    }
+    console.log("\nALL 22/22 E2E ASSERTIONS PASSED!");
+
     ws.close();
   } finally {
     chrome.kill();

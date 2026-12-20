@@ -96,13 +96,12 @@ def main() -> int:
         seen_names.add(name)
         icon_file = f"{icon}.png"
         dest = icons_dir / icon_file
-        if not dest.exists():
-            try:
-                data = fetch_bytes(f"src/img/game/Modules/{icon_file}")
-                dest.write_bytes(data)
-            except urllib.error.HTTPError as exc:
-                print(f"  Skipping {name} ({icon_file}): HTTP {exc.code}")
-                continue
+        try:
+            data = fetch_bytes(f"src/img/game/Modules/{icon_file}")
+            dest.write_bytes(data)
+        except urllib.error.HTTPError as exc:
+            print(f"  Skipping {name} ({icon_file}): HTTP {exc.code}")
+            continue
 
         entries.append(
             {
@@ -115,6 +114,12 @@ def main() -> int:
                 "dark_qs": is_dark_qs,
             }
         )
+
+    # Prune stale upstream Mod_*_Icon.png files that were removed from HadesSpace
+    active_icons = {e["icon"] for e in entries}
+    for old_png in icons_dir.glob("Mod_*_Icon.png"):
+        if old_png.name not in active_icons:
+            old_png.unlink(missing_ok=True)
 
     manifest_path = icons_dir / "manifest.json"
     manifest_text = json.dumps({"source": "userXinos/HadesSpace", "modules": entries}, indent=2)
@@ -129,6 +134,9 @@ def main() -> int:
         import hs_arts
 
         docs_icons_dir.mkdir(parents=True, exist_ok=True)
+        for old_png in docs_icons_dir.glob("Mod_*_Icon.png"):
+            if old_png.name not in active_icons:
+                old_png.unlink(missing_ok=True)
         (docs_icons_dir / "manifest.json").write_text(manifest_text, encoding="utf-8")
         sil_entries = []
         for e in entries:

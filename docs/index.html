@@ -32,7 +32,7 @@
     }
   }
   </script>
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
   <style>
     :root {
       --bg: #0b1019;
@@ -295,7 +295,7 @@
       scanScreenshotFile,
       aggregateArtifacts,
       formatDiscordMessage,
-    } from "./scanner.js?v=11";
+    } from "./scanner.js?v=12";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -318,6 +318,7 @@
     let queuedFiles = [];
     let lastAggregated = null;
     let qsTemplates = [];
+    let isScanning = false;
 
     loadQsTemplates("qs_icons")
       .then((t) => {
@@ -330,13 +331,14 @@
       });
 
     function addFiles(fileList) {
+      if (isScanning) return;
       for (const f of fileList) {
         if (f && f.type && f.type.startsWith("image/")) queuedFiles.push(f);
       }
       renderThumbs();
     }
 
-    function renderThumbs() {
+    function renderThumbs(updateStatus = true) {
       thumbs.innerHTML = "";
       queuedFiles.forEach((file, idx) => {
         const div = document.createElement("div");
@@ -350,8 +352,10 @@
         const rm = document.createElement("button");
         rm.textContent = "×";
         rm.title = "Remove";
+        rm.disabled = isScanning;
         rm.onclick = (e) => {
           e.stopPropagation();
+          if (isScanning) return;
           queuedFiles.splice(idx, 1);
           renderThumbs();
         };
@@ -359,22 +363,22 @@
         thumbs.appendChild(div);
       });
       const empty = queuedFiles.length === 0;
-      scanBtn.disabled = empty;
-      clearBtn.disabled = empty;
-      if (!empty) {
+      scanBtn.disabled = empty || isScanning;
+      clearBtn.disabled = empty || isScanning;
+      if (updateStatus && !empty && !isScanning) {
         statusEl.className = "status";
         statusEl.textContent = `${queuedFiles.length} screenshot(s) ready to scan.`;
       }
     }
 
-    dropzone.addEventListener("click", () => fileInput.click());
+    dropzone.addEventListener("click", () => { if (!isScanning) fileInput.click(); });
     fileInput.addEventListener("change", (e) => {
       addFiles(e.target.files);
       fileInput.value = "";
     });
     dropzone.addEventListener("dragover", (e) => {
       e.preventDefault();
-      dropzone.classList.add("dragover");
+      if (!isScanning) dropzone.classList.add("dragover");
     });
     dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
     dropzone.addEventListener("drop", (e) => {
@@ -384,6 +388,7 @@
     });
 
     window.addEventListener("paste", (e) => {
+      if (isScanning) return;
       const items = e.clipboardData?.items || [];
       const pasted = [];
       for (const item of items) {
@@ -396,6 +401,7 @@
     });
 
     clearBtn.addEventListener("click", () => {
+      if (isScanning) return;
       queuedFiles = [];
       lastAggregated = null;
       renderThumbs();
@@ -417,15 +423,17 @@
     styleEl.addEventListener("change", reformat);
 
     scanBtn.addEventListener("click", async () => {
-      if (!queuedFiles.length) return;
-      scanBtn.disabled = true;
+      if (!queuedFiles.length || isScanning) return;
+      isScanning = true;
+      const batch = queuedFiles.slice();
+      renderThumbs(false);
       statusEl.className = "status";
       try {
         if (!qsTemplates.length) qsTemplates = await loadQsTemplates("qs_icons");
         const results = [];
-        for (let i = 0; i < queuedFiles.length; i++) {
-          const f = queuedFiles[i];
-          statusEl.textContent = `Scanning ${i + 1}/${queuedFiles.length}: ${f.name}...`;
+        for (let i = 0; i < batch.length; i++) {
+          const f = batch[i];
+          statusEl.textContent = `Scanning ${i + 1}/${batch.length}: ${f.name}...`;
           const res = await scanScreenshotFile(f, qsTemplates, {
             includeDebug: includeDebugEl.checked,
             onProgress: (msg) => { statusEl.textContent = msg; },
@@ -443,7 +451,8 @@
         statusEl.className = "status error";
         statusEl.textContent = `Scan failed: ${err.message}`;
       } finally {
-        scanBtn.disabled = queuedFiles.length === 0;
+        isScanning = false;
+        renderThumbs(false);
       }
     });
 
@@ -506,15 +515,25 @@
     }
 
     copyBtn.addEventListener("click", async () => {
+      const orig = copyBtn.textContent;
+      let copied = false;
       try {
-        await navigator.clipboard.writeText(discordOutput.value);
-        const orig = copyBtn.textContent;
-        copyBtn.textContent = "Copied!";
-        setTimeout(() => (copyBtn.textContent = orig), 1500);
-      } catch {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(discordOutput.value);
+          copied = true;
+        }
+      } catch {}
+      if (!copied) {
+        discordOutput.focus();
         discordOutput.select();
-        document.execCommand("copy");
+        try {
+          copied = Boolean(document.execCommand("copy"));
+        } catch {
+          copied = false;
+        }
       }
+      copyBtn.textContent = copied ? "Copied!" : "Press Ctrl+C to copy";
+      setTimeout(() => (copyBtn.textContent = orig), 1800);
     });
   </script>
 </body>

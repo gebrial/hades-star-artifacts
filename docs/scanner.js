@@ -348,7 +348,7 @@ export function loadQsTemplates(basePath = "qs_icons") {
   return qsTemplatesPromise;
 }
 
-function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, threshold = 0.42) {
+function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, threshold = 0.45) {
   if (!templates.length) return { name: null, score: 0 };
   const sil = badgeGrayToSilhouette(badgeGray, bw, bh, polarity === "Light");
   let bestName = null;
@@ -356,10 +356,11 @@ function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, thres
   let bestRank = -1;
   for (const t of templates) {
     const raw = nccScore(sil, t.silhouette);
+    if (raw < threshold) continue; // Validate threshold BEFORE applying ranking priors
     let bonus = 0;
-    if (t.qsEnabled) bonus += 0.08;
+    if (t.qsEnabled) bonus += 0.06;
     if (artifactType && t.artifactType && t.artifactType.toLowerCase() === artifactType.toLowerCase()) {
-      bonus += 0.08;
+      bonus += 0.06;
     }
     const rank = raw + bonus;
     if (rank > bestRank) {
@@ -368,9 +369,9 @@ function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, thres
       bestName = t.name;
     }
   }
-  return bestRaw >= threshold
+  return bestName !== null
     ? { name: bestName, score: bestRaw }
-    : { name: null, score: bestRaw };
+    : { name: null, score: 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -752,10 +753,13 @@ function findStorageBoostPills(ctx, imgW, imgH) {
   const visited = new Uint8Array(imgW * imgH);
   const pills = [];
   const stack = [];
-  const minW = Math.max(60, Math.round(imgW * 0.085));
-  const maxW = Math.max(180, Math.round(imgW * 0.28));
-  const minH = Math.max(24, Math.round(imgW * 0.032));
-  const maxH = Math.max(80, Math.round(imgW * 0.11));
+  // Scale off the shorter image dimension so widescreen Steam screenshots (e.g. 1920x1080)
+  // with a centered Storage Station panel don't reject smaller pills!
+  const minDim = Math.min(imgW, imgH);
+  const minW = Math.max(48, Math.round(minDim * 0.06));
+  const maxW = Math.max(200, Math.round(minDim * 0.30));
+  const minH = Math.max(20, Math.round(minDim * 0.024));
+  const maxH = Math.max(90, Math.round(minDim * 0.12));
 
   for (let y = 0; y < imgH; y++) {
     for (let x = 0; x < imgW; x++) {
@@ -824,8 +828,10 @@ function inferHighLevelFromHexRing(ctx, imgW, imgH, pill) {
   const v4 = brightCount(120);
   const v6 = brightCount(180);
   const v8 = brightCount(240);
-  // Require a full high-tier glowing ring (Lvl 9-11 have 450-900+ bright px) so low-level clipped cards aren't misread
-  if (v12 + v4 + v6 + v8 < 260) return 0;
+  // Resolution-independent bright-pixel ratio across the 4 sampled patches
+  const patchArea = (half * 2 + 1) * (half * 2 + 1);
+  const totalSampled = patchArea * 4;
+  if ((v12 + v4 + v6 + v8) / Math.max(1, totalSampled) < 0.14) return 0;
   // Lvl 11 has 3 giant orbs at 12h/4h/8h and a small orb at 6h
   if (v6 < 0.78 * Math.min(v4, v8)) return 11;
   // Lvl 10 has 2 giant orbs at 12h and 6h
@@ -1041,12 +1047,14 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
   const ocrResult = await worker.recognize(ocrCanvas);
   const boxes = extractOcrBoxes(ocrResult);
 
-  // Detect Artifact Storage Station screen (card grid layout)
+  // Detect Artifact Storage Station screen (card grid layout); ignore Research Station
   const fullUpper = boxes.map((b) => b.text.toUpperCase()).join(" ");
+  const isResearchStation = fullUpper.includes("RESEARCH") && fullUpper.includes("STATION");
   if (
-    (fullUpper.includes("STORAGE") && fullUpper.includes("STATION")) ||
-    fullUpper.includes("STORED ARTIFACTS") ||
-    fullUpper.includes("STOREDARTIFACTS")
+    !isResearchStation &&
+    ((fullUpper.includes("STORAGE") && fullUpper.includes("STATION")) ||
+      fullUpper.includes("STORED ARTIFACTS") ||
+      fullUpper.includes("STOREDARTIFACTS"))
   ) {
     return parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, file.name);
   }
@@ -1065,6 +1073,10 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
   anchors.sort((a, b) => a.box.y0 - b.box.y0);
 
   if (!anchors.length) {
+    // Geometric fallback: if header OCR missed STORAGE STATION, check for Storage Station mint-bordered pills
+    if (!isResearchStation && findStorageBoostPills(ctx, srcCanvas.width, srcCanvas.height).length > 0) {
+      return parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, file.name);
+    }
     return {
       filename: file.name,
       planet,

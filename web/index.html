@@ -292,8 +292,9 @@
         <label class="field">
           Format style
           <select id="style">
-            <option value="compact" selected>Compact (per level)</option>
-            <option value="detailed">Detailed (bulleted)</option>
+            <option value="scannable" selected>Scannable (emoji list)</option>
+            <option value="table">Table (aligned columns)</option>
+            <option value="compact">Compact (1 line per level)</option>
           </select>
         </label>
         <label class="field">
@@ -436,6 +437,10 @@
       resultSection.classList.add("hidden");
     });
 
+    const TYPE_EMOJI = {
+      Weapon: "🔴", Shield: "🔵", Combat: "🟢", Drone: "🟡", Miner: "🟣", Trade: "📦",
+    };
+
     function formatItem(item) {
       const details = [];
       if (item.boost_pct > 0) details.push(`+${item.boost_pct}%`);
@@ -447,6 +452,18 @@
       return `${item.qty}x ${item.type}${d}`;
     }
 
+    function formatScannableLine(item) {
+      const emoji = TYPE_EMOJI[item.type] || "▫️";
+      const boost = item.boost_pct > 0 ? ` \`+${item.boost_pct}%\`` : "";
+      let qs = "";
+      if (item.qs_polarity) {
+        const moon = item.qs_polarity === "Light" ? "🌕" : "🌑";
+        const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
+        qs = ` — ${moon} ${item.qs_polarity}${tech}`;
+      }
+      return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
+    }
+
     function reformatDiscordMessage() {
       if (!lastAggregated) return;
       const total = lastAggregated.reduce((acc, it) => acc + it.qty, 0);
@@ -454,31 +471,60 @@
         discordOutput.value = "No artifacts detected.";
         return;
       }
+      const ign = ignEl.value.trim();
+      const want = wantEl.value.trim();
+      const note = noteEl.value.trim();
+      const style = styleEl.value;
+
+      if (style === "table") {
+        const rows = lastAggregated.map((it) => [
+          it.level > 0 ? String(it.level) : "-",
+          `${it.qty}x`,
+          it.type,
+          it.boost_pct > 0 ? `+${it.boost_pct}%` : "-",
+          it.qs_polarity ? `${it.qs_polarity}: ${it.qs_tech || "Unknown"}` : "-",
+        ]);
+        const headers = ["Lvl", "Qty", "Type", "Boost", "QS Tech"];
+        const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)));
+        const padRow = (cols) => cols.map((c, i) => (i === 0 ? c.padStart(widths[i]) : c.padEnd(widths[i]))).join("  ");
+        const sep = widths.map((w) => "─".repeat(w)).join("  ");
+        const lines = [
+          `### WTS Artifacts (${total})${ign ? ` — IGN: \`${ign}\`` : ""}`,
+          "```", padRow(headers), sep, ...rows.map(padRow), "```",
+        ];
+        if (want) lines.push(`**WTB:** ${want}`);
+        if (note) lines.push(note);
+        discordOutput.value = lines.join("\n");
+        return;
+      }
+
       const byLevel = new Map();
       for (const it of lastAggregated) {
         if (!byLevel.has(it.level)) byLevel.set(it.level, []);
         byLevel.get(it.level).push(it);
       }
       const levels = Array.from(byLevel.keys()).sort((a, b) => b - a);
-      const ign = ignEl.value.trim();
-      const want = wantEl.value.trim();
-      const note = noteEl.value.trim();
-      const detailed = styleEl.value === "detailed";
-
       const lines = [];
-      lines.push(`**[WTS] Artifacts (${total} total)**${ign ? ` — IGN: \`${ign}\`` : ""}`);
-      for (const lvl of levels) {
-        const items = byLevel.get(lvl);
-        const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
-        if (detailed) {
-          const lvlTotal = items.reduce((a, b) => a + b.qty, 0);
-          lines.push(`• **${label}** (${lvlTotal}):`);
-          for (const it of items) lines.push(`  - ${formatItem(it)}`);
-        } else {
-          lines.push(`• **${label}:** ${items.map(formatItem).join(", ")}`);
+      if (style === "compact") {
+        lines.push(`**[WTS] Artifacts (${total} total)**${ign ? ` — IGN: \`${ign}\`` : ""}`);
+        for (const lvl of levels) {
+          const items = byLevel.get(lvl);
+          lines.push(`• **${lvl > 0 ? `Lvl ${lvl}` : "Other"}:** ${items.map(formatItem).join(", ")}`);
         }
+        if (want) lines.push(`**[WTB]** ${want}`);
+        if (note) lines.push(note);
+        discordOutput.value = lines.join("\n");
+        return;
       }
-      if (want) lines.push(`**[WTB]** ${want}`);
+
+      lines.push(`### WTS Artifacts (${total})${ign ? ` — IGN: \`${ign}\`` : ""}`);
+      levels.forEach((lvl, idx) => {
+        if (idx > 0) lines.push("");
+        lines.push(`**${lvl > 0 ? `Lvl ${lvl}` : "Other"}**`);
+        for (const it of byLevel.get(lvl)) lines.push(formatScannableLine(it));
+      });
+      if (want || note) lines.push("");
+      if (want) lines.push(`**WTB:** ${want}`);
       if (note) lines.push(note);
       discordOutput.value = lines.join("\n");
     }
@@ -592,15 +638,25 @@
     }
 
     copyBtn.addEventListener("click", async () => {
+      const orig = copyBtn.textContent;
+      let copied = false;
       try {
-        await navigator.clipboard.writeText(discordOutput.value);
-        const orig = copyBtn.textContent;
-        copyBtn.textContent = "Copied!";
-        setTimeout(() => (copyBtn.textContent = orig), 1500);
-      } catch {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(discordOutput.value);
+          copied = true;
+        }
+      } catch {}
+      if (!copied) {
+        discordOutput.focus();
         discordOutput.select();
-        document.execCommand("copy");
+        try {
+          copied = Boolean(document.execCommand("copy"));
+        } catch {
+          copied = false;
+        }
       }
+      copyBtn.textContent = copied ? "Copied!" : "Press Ctrl+C to copy";
+      setTimeout(() => (copyBtn.textContent = orig), 1800);
     });
   </script>
 </body>

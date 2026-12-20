@@ -43,7 +43,7 @@ python -m venv .venv
 ```
 - Prints a per-planet breakdown (`-v`) and the combined Discord trade post, and copies the Discord post straight to your clipboard.
 - `--debug-dir debug_out` writes annotated images showing every detected row and QS badge.
-- `--style detailed` switches from compact per-level lines to bulleted sub-items.
+- `--style table` or `--style compact` switches from the default `scannable` emoji list format.
 - `--json` outputs structured JSON.
 
 ### 2. Live Steam capture mode

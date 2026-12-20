@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 
 import hs_arts
@@ -29,6 +30,10 @@ import hs_arts
 PROJECT_ROOT = Path(__file__).resolve().parent
 WEB_DIR = PROJECT_ROOT / "web"
 QS_ICONS_DIR = PROJECT_ROOT / "qs_icons"
+
+MAX_FILES = 25
+MAX_FILE_BYTES = 15 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
 
 app = FastAPI(title="Hades' Star Artifact Scanner")
 
@@ -76,10 +81,73 @@ def health() -> dict:
     }
 
 
+def _scan_single_bytes(
+    filename: str,
+    raw: bytes,
+    qs_templates: list[hs_arts.QsIconTemplate],
+    unknown_cache: list[tuple[str, np.ndarray, Path]],
+    include_debug: bool,
+) -> tuple[dict, Counter[hs_arts.ArtifactKey]]:
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        return (
+            {
+                "filename": filename,
+                "error": "Could not decode image file.",
+                "planet": None,
+                "count": 0,
+                "artifacts": [],
+                "debug_image": None,
+            },
+            Counter(),
+        )
+    if img.shape[0] * img.shape[1] > MAX_IMAGE_PIXELS:
+        return (
+            {
+                "filename": filename,
+                "error": "Image dimensions exceed maximum supported limit.",
+                "planet": None,
+                "count": 0,
+                "artifacts": [],
+                "debug_image": None,
+            },
+            Counter(),
+        )
+
+    planet, detections = hs_arts.parse_shipments_screenshot(
+        img,
+        qs_templates,
+        unknown_dir=None,
+        unknown_cache=unknown_cache,
+    )
+    file_counts = Counter(d.artifact for d in detections)
+    debug_url = encode_debug_jpeg_data_url(hs_arts.draw_debug_overlay(img, detections)) if include_debug else None
+    report = {
+        "filename": filename,
+        "error": None,
+        "planet": planet,
+        "count": len(detections),
+        "artifacts": [
+            {
+                "type": d.artifact.artifact_type,
+                "level": d.artifact.level,
+                "boost_pct": d.artifact.boost_pct,
+                "qs_polarity": d.artifact.qs_polarity,
+                "qs_tech": d.artifact.qs_tech,
+                "qs_match_score": round(d.qs_match_score, 3) if d.qs_match_score is not None else None,
+            }
+            for d in detections
+        ],
+        "debug_image": debug_url,
+    }
+    return report, file_counts
+
+
 @app.post("/api/scan")
 async def api_scan(
     files: list[UploadFile] = File(...),
-    style: str = Form("compact"),
+    style: str = Form("scannable"),
     want: str = Form(""),
     ign: str = Form(""),
     note: str = Form(""),
@@ -87,6 +155,8 @@ async def api_scan(
 ) -> JSONResponse:
     if not files:
         raise HTTPException(status_code=400, detail="Upload at least one screenshot.")
+    if len(files) > MAX_FILES:
+        raise HTTPException(status_code=400, detail=f"Too many files (max {MAX_FILES} per scan).")
 
     qs_templates = get_qs_templates()
     total_counts: Counter[hs_arts.ArtifactKey] = Counter()
@@ -94,16 +164,14 @@ async def api_scan(
     file_reports: list[dict] = []
 
     for upload in files:
-        raw = await upload.read()
+        raw = await upload.read(MAX_FILE_BYTES + 1)
         if not raw:
             continue
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if img is None:
+        if len(raw) > MAX_FILE_BYTES:
             file_reports.append(
                 {
                     "filename": upload.filename or "image",
-                    "error": "Could not decode image file.",
+                    "error": f"File exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB limit.",
                     "planet": None,
                     "count": 0,
                     "artifacts": [],
@@ -112,45 +180,21 @@ async def api_scan(
             )
             continue
 
-        planet, detections = hs_arts.parse_shipments_screenshot(
-            img,
+        report, file_counts = await run_in_threadpool(
+            _scan_single_bytes,
+            upload.filename or "image",
+            raw,
             qs_templates,
-            unknown_dir=None,
-            unknown_cache=unknown_cache,
+            unknown_cache,
+            include_debug,
         )
-        file_counts = Counter(d.artifact for d in detections)
         total_counts.update(file_counts)
-
-        debug_url = None
-        if include_debug:
-            overlay = hs_arts.draw_debug_overlay(img, detections)
-            debug_url = encode_debug_jpeg_data_url(overlay)
-
-        file_reports.append(
-            {
-                "filename": upload.filename or "image",
-                "error": None,
-                "planet": planet,
-                "count": len(detections),
-                "artifacts": [
-                    {
-                        "type": d.artifact.artifact_type,
-                        "level": d.artifact.level,
-                        "boost_pct": d.artifact.boost_pct,
-                        "qs_polarity": d.artifact.qs_polarity,
-                        "qs_tech": d.artifact.qs_tech,
-                        "qs_match_score": round(d.qs_match_score, 3) if d.qs_match_score is not None else None,
-                    }
-                    for d in detections
-                ],
-                "debug_image": debug_url,
-            }
-        )
+        file_reports.append(report)
 
     want_clean = want.strip() or None
     ign_clean = ign.strip() or None
     note_clean = note.strip() or None
-    style_clean = "detailed" if style == "detailed" else "compact"
+    style_clean = style if style in {"scannable", "table", "compact"} else "scannable"
 
     message = hs_arts.format_discord_message(
         total_counts,
@@ -193,7 +237,7 @@ def get_lan_ip() -> str | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run Hades' Star Artifact Scanner web UI.")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0 for PC + phone Wi-Fi access).")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1; pass 0.0.0.0 for LAN/Tailscale).")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")), help="Port (default: 8000).")
     args = parser.parse_args()
 
