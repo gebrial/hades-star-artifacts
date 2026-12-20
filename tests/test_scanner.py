@@ -11,168 +11,113 @@ import numpy as np
 
 import hs_arts
 
-
-def make_icon(kind: str, level: int, dark: bool = False, size: int = 48) -> np.ndarray:
-    """Create a deterministic synthetic artifact icon (BGR) for testing."""
-    img = np.full((size, size, 3), (28, 22, 18), dtype=np.uint8)
-    center = (size // 2, size // 2 - 4)
-
-    if kind == "orb":
-        color = (180, 50, 210) if dark else (40, 200, 245)  # Purple vs Gold (BGR)
-        cv2.circle(img, center, 13, color, -1, cv2.LINE_AA)
-        cv2.circle(img, center, 13, (255, 255, 255), 1, cv2.LINE_AA)
-    elif kind == "tet":
-        color = (190, 60, 170) if dark else (245, 200, 40)  # Dark purple vs Cyan (BGR)
-        pts = np.array(
-            [[size // 2, 6], [size // 2 - 14, 30], [size // 2 + 14, 30]],
-            dtype=np.int32,
-        )
-        cv2.fillPoly(img, [pts], color, cv2.LINE_AA)
-        cv2.polylines(img, [pts], True, (255, 255, 255), 1, cv2.LINE_AA)
-    else:  # cry
-        color = (150, 40, 220) if dark else (230, 90, 210)
-        pts = np.array(
-            [[size // 2, 5], [size // 2 + 12, 18], [size // 2, 31], [size // 2 - 12, 18]],
-            dtype=np.int32,
-        )
-        cv2.fillPoly(img, [pts], color, cv2.LINE_AA)
-        cv2.polylines(img, [pts], True, (255, 255, 255), 1, cv2.LINE_AA)
-
-    cv2.putText(
-        img,
-        str(level),
-        (size // 2 - 10, size - 4),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.45,
-        (240, 240, 240),
-        1,
-        cv2.LINE_AA,
-    )
-    return img
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SAMPLES_DIR = PROJECT_ROOT / "samples"
 
 
-def place_icon(canvas: np.ndarray, icon: np.ndarray, x: int, y: int) -> None:
-    h, w = icon.shape[:2]
-    canvas[y : y + h, x : x + w] = icon
-
-
-class TestHadesStarScanner(unittest.TestCase):
-    def test_parse_artifact_label(self) -> None:
-        self.assertEqual(hs_arts.parse_artifact_label("orb10"), hs_arts.ArtifactKey(False, "orb", 10))
-        self.assertEqual(hs_arts.parse_artifact_label("tet9_v2"), hs_arts.ArtifactKey(False, "tet", 9))
-        self.assertEqual(hs_arts.parse_artifact_label("crystal11"), hs_arts.ArtifactKey(False, "cry", 11))
-        self.assertEqual(hs_arts.parse_artifact_label("dorb10"), hs_arts.ArtifactKey(True, "orb", 10))
-        self.assertEqual(hs_arts.parse_artifact_label("dark_tet12_mobile"), hs_arts.ArtifactKey(True, "tet", 12))
-        self.assertEqual(hs_arts.parse_artifact_label("dcry8"), hs_arts.ArtifactKey(True, "cry", 8))
-
-    def test_scan_counts_and_color_discrimination(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            tdir = tmp_path / "templates" / "steam"
-            tdir.mkdir(parents=True)
-
-            orb10 = make_icon("orb", 10, dark=False)
-            dorb10 = make_icon("orb", 10, dark=True)
-            tet10 = make_icon("tet", 10, dark=False)
-            cry9 = make_icon("cry", 9, dark=False)
-
-            hs_arts.write_image_bgr(tdir / "orb10.png", orb10)
-            hs_arts.write_image_bgr(tdir / "dorb10.png", dorb10)
-            hs_arts.write_image_bgr(tdir / "tet10.png", tet10)
-            hs_arts.write_image_bgr(tdir / "cry9.png", cry9)
-
-            templates = hs_arts.load_templates(tdir)
-            self.assertEqual(len(templates), 4)
-
-            # Build a fake planet screenshot with 3x orb10, 2x dorb10, 1x tet10, 2x cry9
-            canvas = np.full((300, 500, 3), (20, 16, 14), dtype=np.uint8)
-            place_icon(canvas, orb10, 20, 20)
-            place_icon(canvas, orb10, 80, 20)
-            place_icon(canvas, orb10, 140, 20)
-            place_icon(canvas, dorb10, 200, 20)
-            place_icon(canvas, dorb10, 260, 20)
-            place_icon(canvas, tet10, 20, 120)
-            place_icon(canvas, cry9, 80, 120)
-            place_icon(canvas, cry9, 140, 120)
-
-            detections = hs_arts.scan_image(
-                canvas,
-                templates,
-                threshold=0.85,
-                scales=(0.95, 1.0, 1.05),
-            )
-            counts = Counter(d.artifact for d in detections)
-
-            self.assertEqual(counts[hs_arts.ArtifactKey(False, "orb", 10)], 3)
-            self.assertEqual(counts[hs_arts.ArtifactKey(True, "orb", 10)], 2)
-            self.assertEqual(counts[hs_arts.ArtifactKey(False, "tet", 10)], 1)
-            self.assertEqual(counts[hs_arts.ArtifactKey(False, "cry", 9)], 2)
-            self.assertEqual(len(detections), 8)
-
-            # Verify ROI restriction (top half only -> 3x orb10 + 2x dorb10 = 5)
-            roi_dets = hs_arts.scan_image(canvas, templates, threshold=0.85, roi="0,0,1.0,0.4")
-            self.assertEqual(len(roi_dets), 5)
-
+class TestDarkNebulaScanner(unittest.TestCase):
     def test_format_discord_message(self) -> None:
         counts = Counter(
             {
-                hs_arts.ArtifactKey(False, "orb", 10): 5,
-                hs_arts.ArtifactKey(False, "tet", 10): 3,
-                hs_arts.ArtifactKey(True, "orb", 10): 4,
+                hs_arts.ArtifactKey("Drone", 11, 360, "Dark", "Stealth"): 2,
+                hs_arts.ArtifactKey("Weapon", 11, 258, None, None): 1,
+                hs_arts.ArtifactKey("Combat", 10, 358, "Light", "Laser"): 1,
+                hs_arts.ArtifactKey("Miner", 9, 258, None, None): 3,
             }
         )
         msg = hs_arts.format_discord_message(
             counts,
             style="compact",
-            want="RS10 Tet (1:1)",
-            ign="Commander",
+            want="Lvl 11 Weapon",
+            ign="Arrakis",
         )
-        self.assertIn("**[WTS] Artifacts (12 total)** — IGN: `Commander`", msg)
-        self.assertIn("• **RS10:** 5x Orb, 3x Tet", msg)
-        self.assertIn("• **DRS10:** 4x Dark Orb", msg)
-        self.assertIn("**[WTB]** RS10 Tet (1:1)", msg)
+        self.assertIn("**[WTS] Artifacts (7 total)** — IGN: `Arrakis`", msg)
+        self.assertIn("• **Lvl 11:** 2x Drone (+360%, Dark QS: Stealth), 1x Weapon (+258%)", msg)
+        self.assertIn("• **Lvl 10:** 1x Combat (+358%, Light QS: Laser)", msg)
+        self.assertIn("• **Lvl 9:** 3x Miner (+258%)", msg)
+        self.assertIn("**[WTB]** Lvl 11 Weapon", msg)
 
-    def test_cli_scan_json_and_debug(self) -> None:
+    def test_cross_polarity_badge_silhouette(self) -> None:
+        rs_path = SAMPLES_DIR / "23306_research_station.png"
+        gauss_path = SAMPLES_DIR / "23303_gauss_1.png"
+        if not (rs_path.exists() and gauss_path.exists()):
+            self.skipTest("Sample screenshots not present")
+
+        rs = hs_arts.read_image_bgr(rs_path)
+        gauss = hs_arts.read_image_bgr(gauss_path)
+
+        # Light QS badge from Research Station slot 2 vs Dark QS badge from Gauss I row 3
+        light_badge = rs[629:669, 371:411]
+        dark_badge = gauss[808:848, 538:578]
+
+        self.assertEqual(hs_arts.infer_badge_polarity(light_badge), "Light")
+        self.assertEqual(hs_arts.infer_badge_polarity(dark_badge), "Dark")
+
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            tdir = tmp_path / "templates" / "mobile"
-            sdir = tmp_path / "shots"
-            ddir = tmp_path / "debug"
-            tdir.mkdir(parents=True)
-            sdir.mkdir(parents=True)
+            icons_dir = Path(tmp)
+            hs_arts.write_image_bgr(icons_dir / "test_drone_tech.png", light_badge)
+            templates = hs_arts.load_qs_icons(icons_dir)
+            matched, score = hs_arts.match_qs_tech(dark_badge, "Dark", templates, threshold=0.68)
+            self.assertEqual(matched, "Test Drone Tech")
+            self.assertGreaterEqual(score, 0.75)
 
-            orb11 = make_icon("orb", 11, dark=False)
-            hs_arts.write_image_bgr(tdir / "orb11.png", orb11)
+    def test_real_android_planet_screenshots(self) -> None:
+        arrakis = SAMPLES_DIR / "23305_arrakis.png"
+        arrakis_1 = SAMPLES_DIR / "23304_arrakis_1.png"
+        gauss_1 = SAMPLES_DIR / "23303_gauss_1.png"
+        if not (arrakis.exists() and arrakis_1.exists() and gauss_1.exists()):
+            self.skipTest("Sample screenshots not present")
 
-            shot1 = np.full((200, 300, 3), (20, 16, 14), dtype=np.uint8)
-            place_icon(shot1, orb11, 30, 30)
-            place_icon(shot1, orb11, 100, 30)
-            hs_arts.write_image_bgr(sdir / "planet1.png", shot1)
+        with tempfile.TemporaryDirectory() as tmp:
+            unknown_dir = Path(tmp) / "unknown"
+            cache: list[tuple[str, np.ndarray, Path]] = []
 
-            import io
-            from contextlib import redirect_stdout
+            # 1a - Arrakis: 6 artifacts, none QS boosted
+            p1, d1 = hs_arts.parse_shipments_screenshot(
+                hs_arts.read_image_bgr(arrakis), [], unknown_dir=unknown_dir, unknown_cache=cache
+            )
+            self.assertEqual(len(d1), 6)
+            self.assertEqual(
+                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity) for d in d1],
+                [
+                    ("Miner", 9, 258, None),
+                    ("Combat", 9, 258, None),
+                    ("Drone", 9, 258, None),
+                    ("Combat", 10, 358, None),
+                    ("Shield", 10, 358, None),
+                    ("Weapon", 11, 258, None),
+                ],
+            )
 
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = hs_arts.main(
-                    [
-                        "scan",
-                        str(sdir),
-                        "--profile",
-                        "mobile",
-                        "--templates-dir",
-                        str(tmp_path / "templates"),
-                        "--debug-dir",
-                        str(ddir),
-                        "--no-copy",
-                        "--json",
-                    ]
-                )
-            self.assertEqual(rc, 0)
-            data = json.loads(buf.getvalue())
-            self.assertEqual(data["total"], 2)
-            self.assertEqual(data["counts"], {"orb11": 2})
-            self.assertTrue((ddir / "debug_planet1.png").exists())
+            # 1a - Arrakis I: 3 artifacts, row 3 is Dark QS Drone 11 (+360%)
+            p2, d2 = hs_arts.parse_shipments_screenshot(
+                hs_arts.read_image_bgr(arrakis_1), [], unknown_dir=unknown_dir, unknown_cache=cache
+            )
+            self.assertEqual(len(d2), 3)
+            self.assertEqual(
+                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity) for d in d2],
+                [
+                    ("Miner", 9, 258, None),
+                    ("Miner", 11, 258, None),
+                    ("Drone", 11, 360, "Dark"),
+                ],
+            )
+
+            # 1f - Gauss I: 3 artifacts, row 3 is Dark QS Drone 11 (+360%, different QS tech)
+            p3, d3 = hs_arts.parse_shipments_screenshot(
+                hs_arts.read_image_bgr(gauss_1), [], unknown_dir=unknown_dir, unknown_cache=cache
+            )
+            self.assertEqual(len(d3), 3)
+            self.assertEqual(
+                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity) for d in d3],
+                [
+                    ("Drone", 9, 258, None),
+                    ("Shield", 11, 258, None),
+                    ("Drone", 11, 360, "Dark"),
+                ],
+            )
+            # The two Dark QS badges on Arrakis I and Gauss I are distinct techs
+            self.assertNotEqual(d2[2].artifact.qs_tech, d3[2].artifact.qs_tech)
 
 
 if __name__ == "__main__":

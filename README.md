@@ -1,63 +1,50 @@
-# Hades' Star Artifact Scanner (`hs_arts.py`)
+# Hades' Star: Dark Nebula — Artifact Scanner (`hs_arts.py`)
 
-A lightweight, deterministic OpenCV tool for counting artifacts across multiple planet screenshots (Steam or mobile) and generating a ready-to-paste Discord trade message.
+Lightweight local tool that reads **Shipments** screenshots (Android or Steam) using RapidOCR + OpenCV and generates a ready-to-paste Discord trade message.
+
+### What it extracts per artifact
+- **Artifact type:** Miner, Combat, Drone, Shield, Weapon, etc.
+- **Artifact level:** Level 9, 10, 11, ...
+- **Boost percentage:** `+258%`, `+358%`, `+360%`, ...
+- **QS Boost & Polarity:** Automatically detects whether an artifact is QS-boosted and whether it's **Light QS** (white badge) or **Dark QS** (black badge).
+- **Specific QS Tech:** Matches the badge's polarity-invariant silhouette against `qs_icons/`—so **one template matches both Light and Dark versions** of the same tech. Any unrecognized badge is automatically cropped to `qs_icons/unknown/` so you can name it once.
+
+---
 
 ## Setup
 
 ```powershell
-# Already set up in .venv, or recreate with:
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
 ```
 
-## Step 1: One-time template setup (per device)
+## Usage
 
-Take 1–2 screenshots that show the artifact types/levels you usually trade, then run the interactive cropper:
-
+### 1. Scan a folder or list of screenshots (Android or Steam)
 ```powershell
-# For Steam screenshots:
-.\.venv\Scripts\python.exe hs_arts.py crop path\to\steam_shot.png --profile steam
-
-# For mobile screenshots:
-.\.venv\Scripts\python.exe hs_arts.py crop path\to\mobile_shot.png --profile mobile
+.\.venv\Scripts\python.exe hs_arts.py scan path\to\screenshots\ --want "Lvl 11 Weapon (1:1)" -v --debug-dir debug_out
 ```
+- Prints a per-planet breakdown (`-v`) and the combined Discord trade post, and copies the Discord post straight to your clipboard.
+- `--debug-dir debug_out` writes annotated images showing every detected row and QS badge.
+- `--style detailed` switches from compact per-level lines to bulleted sub-items.
+- `--json` outputs structured JSON.
 
-In the cropper window:
-1. Drag a box tightly around an artifact icon **including its level badge**.
-2. Type a short label such as:
-   - Regular: `orb10`, `tet10`, `cry10`
-   - Dark: `dorb10`, `dtet10`, `dcry10`
-3. Press **Enter** to save. Repeat for each artifact type/level you trade, then click **Done**.
-
-You can check what's saved at any time:
+### 2. Live Steam capture mode
+Click through your planets' **Shipments** panels in Steam without saving screenshots manually:
 ```powershell
-.\.venv\Scripts\python.exe hs_arts.py list-templates --profile steam
+.\.venv\Scripts\python.exe hs_arts.py capture --want "Lvl 11 Weapon (1:1)"
 ```
+- Press **Enter** on each planet to capture & count it.
+- Type `u` + Enter to undo the last capture.
+- Type `d` + Enter when done -> copies the final Discord trade message to your clipboard.
 
-## Step 2A: Scan a folder of screenshots (Steam or mobile)
-
+### 3. Naming QS tech icons (one-time per tech)
+Whenever the scanner sees a QS tech icon it hasn't learned yet, it saves the cropped badge to `qs_icons/unknown/unknown_N_*.png`. Name it once with:
 ```powershell
-.\.venv\Scripts\python.exe hs_arts.py scan path\to\screenshots\ --profile mobile --want "RS10 Tet (1:1)" -v
+.\.venv\Scripts\python.exe hs_arts.py label-badge qs_icons\unknown\unknown_1_dark.png "Shield Drone" --delete-source
 ```
-
-- Automatically copies the formatted Discord message to your clipboard.
-- Add `--debug-dir debug_out` to save annotated screenshots with bounding boxes + match scores so you can visually verify every count in seconds.
-- Add `--roi 0,0.5,1,0.5` (example: bottom half of screen) to restrict scanning to just the planet cargo panel.
-
-## Step 2B: Live Steam capture mode
-
-Click through your planets in Hades' Star on Steam without saving screenshots manually:
-
+You can also pre-populate `qs_icons/` directly from a Research Station screenshot using the interactive cropper:
 ```powershell
-.\.venv\Scripts\python.exe hs_arts.py capture --profile steam --want "RS10 Tet (1:1)"
+.\.venv\Scripts\python.exe hs_arts.py crop-qs samples\23306_research_station.png
 ```
-
-- Click a planet -> press **Enter** in the terminal to snap & count it.
-- Type `u` + Enter to undo the last planet if you double-snapped.
-- Type `d` + Enter when finished -> prints and copies the combined Discord trade post to your clipboard.
-
-## Tuning tips
-
-- **Too few matches?** Lower `--threshold` slightly (e.g. `--threshold 0.76`) or add `--scales 0.95,1.0,1.05`.
-- **False positives?** Raise `--threshold` (e.g. `--threshold 0.86`) or pass `--roi` for the planet panel area.
-- **Different aspect ratios / devices?** Keep `--profile steam` and `--profile mobile` separate so templates match at native 1:1 pixel scale.
+Because silhouette matching is polarity-invariant, cropping a **Light** badge from your Research Station automatically recognizes the **Dark** version of that same tech on Shipments (and vice versa).

@@ -1,138 +1,137 @@
 #!/usr/bin/env python3
 """
-Hades' Star Artifact Scanner & Discord Trade Message Generator.
+Hades' Star: Dark Nebula — Artifact Scanner & Discord Trade Message Generator.
 
-Deterministic OpenCV template-matching tool for counting artifacts across
-multiple planet screenshots (Steam or mobile) and formatting a ready-to-paste
-Discord trade message.
+Reads Shipments screenshots (Android or Steam) using RapidOCR + OpenCV to extract:
+  - Planet name (e.g. "1a - Arrakis")
+  - Artifact type (Miner, Combat, Drone, Shield, Weapon, etc.)
+  - Artifact level (e.g. Level 9, 10, 11)
+  - Boost percentage (e.g. +258%, +358%, +360%)
+  - QS boost presence & polarity (Light vs Dark QS tech)
+  - Specific QS boosted tech (cross-polarity silhouette match against qs_icons/)
 
 Usage:
-  1. Crop artifact templates once from 1-2 screenshots:
-       python hs_arts.py crop screenshot.png --profile steam
-  2. Scan a folder or list of screenshots:
-       python hs_arts.py scan screenshots/ --profile steam --want "RS10 Tet 1:1"
-  3. Or capture planets live while playing on Steam:
-       python hs_arts.py capture --profile steam --want "RS10 Tet 1:1"
+  Scan screenshots:
+    python hs_arts.py scan samples/ --want "Lvl 11 Weapon" --debug-dir debug_out -v
+
+  Live capture planets on Steam:
+    python hs_arts.py capture --want "Lvl 11 Weapon"
+
+  Label an unknown QS tech badge saved in qs_icons/unknown/:
+    python hs_arts.py label-badge qs_icons/unknown/qs_dark_1.png "Remote Repair"
+
+  Interactively crop a QS tech badge from any screenshot (e.g. Research Station):
+    python hs_arts.py crop-qs samples/23306_research_station.png
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import cv2
 import numpy as np
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 
-KIND_ALIASES = {
-    "orb": "orb",
-    "o": "orb",
-    "tet": "tet",
-    "tetra": "tet",
-    "tetrahedron": "tet",
-    "t": "tet",
-    "cry": "cry",
-    "crys": "cry",
-    "crystal": "cry",
-    "blue": "cry",
-    "bc": "cry",
-    "c": "cry",
-}
-
-KIND_DISPLAY = {
-    "orb": "Orb",
-    "tet": "Tet",
-    "cry": "Cry",
-}
-
-KIND_ORDER = {"orb": 0, "tet": 1, "cry": 2}
-
-LABEL_PATTERN = re.compile(
-    r"^(?P<dark>dark[_-]?|d)?(?P<kind>orb|tetrahedron|tetra|tet|crystal|crys|cry|blue|bc|o|t|c)[_-]?(?P<level>\d+)(?:[_-].*)?$",
+ARTIFACT_TYPE_PATTERN = re.compile(
+    r"\b(MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT)\s*ARTIFACT\b",
     re.IGNORECASE,
 )
+LEVEL_PATTERN = re.compile(r"\bLEVEL\s*(\d{1,2})\b", re.IGNORECASE)
+BOOST_PATTERN = re.compile(r"(\d{2,4})\s*%")
+TONS_PATTERN = re.compile(r"\b(\d{1,3})\s*tons?\b", re.IGNORECASE)
+
+TYPE_ORDER = {
+    "Weapon": 0,
+    "Shield": 1,
+    "Combat": 2,
+    "Drone": 3,
+    "Miner": 4,
+    "Trade": 5,
+    "Support": 6,
+    "Transport": 7,
+}
+
+
+@dataclass(frozen=True)
+class OcrBox:
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    text: str
+    score: float
+
+    @property
+    def cx(self) -> float:
+        return (self.x0 + self.x1) / 2.0
+
+    @property
+    def cy(self) -> float:
+        return (self.y0 + self.y1) / 2.0
+
+    @property
+    def w(self) -> int:
+        return max(1, self.x1 - self.x0)
+
+    @property
+    def h(self) -> int:
+        return max(1, self.y1 - self.y0)
 
 
 @dataclass(frozen=True)
 class ArtifactKey:
-    is_dark: bool
-    kind: str  # 'orb', 'tet', 'cry', or custom string
-    level: int  # 0 if unknown/custom
+    artifact_type: str  # e.g. "Miner", "Drone", "Weapon"
+    level: int
+    boost_pct: int  # e.g. 258, 358, 360
+    qs_polarity: str | None  # "Light", "Dark", or None
+    qs_tech: str | None  # e.g. "Omega Shield", "Unknown #1", or None
 
-    @property
-    def canonical_label(self) -> str:
-        if self.level == 0:
-            return self.kind
-        prefix = "d" if self.is_dark else ""
-        return f"{prefix}{self.kind}{self.level}"
-
-    @property
-    def display_kind(self) -> str:
-        base = KIND_DISPLAY.get(self.kind, self.kind.title())
-        return f"Dark {base}" if self.is_dark else base
-
-    @property
-    def tier_label(self) -> str:
-        if self.level == 0:
-            return "Other"
-        return f"DRS{self.level}" if self.is_dark else f"RS{self.level}"
-
-    def sort_key(self) -> tuple[int, int, int, str]:
+    def sort_key(self) -> tuple[int, int, int, int, str, str]:
         return (
-            1 if self.is_dark else 0,
             -self.level,
-            KIND_ORDER.get(self.kind, 99),
-            self.kind,
+            0 if self.qs_polarity else 1,
+            -self.boost_pct,
+            TYPE_ORDER.get(self.artifact_type, 99),
+            self.artifact_type,
+            f"{self.qs_polarity or ''}:{self.qs_tech or ''}",
         )
 
 
 @dataclass
-class TemplateSpec:
-    name: str
+class DetectedArtifact:
     artifact: ArtifactKey
-    path: Path
-    image: np.ndarray  # BGR
-    lab_mean: np.ndarray  # Mean LAB color for color verification
+    planet: str | None
+    row_bbox: tuple[int, int, int, int]
+    boost_bbox: tuple[int, int, int, int] | None
+    qs_badge_bbox: tuple[int, int, int, int] | None
+    qs_match_score: float | None = None
+    unknown_badge_path: str | None = None
 
 
 @dataclass
-class Detection:
-    artifact: ArtifactKey
-    template_name: str
-    score: float
-    x: int
-    y: int
-    w: int
-    h: int
-    scale: float
+class QsIconTemplate:
+    name: str
+    display_name: str
+    path: Path
+    silhouette: np.ndarray  # 32x32 float32 normalized foreground [0..1]
 
 
-def parse_artifact_label(raw_name: str) -> ArtifactKey:
-    """Parse a template filename stem like 'orb10', 'dorb10_v2', 'dark_tet9'."""
-    stem = raw_name.strip().lower()
-    m = LABEL_PATTERN.match(stem)
-    if not m:
-        # Strip trailing _v2 / _2 style variant suffix for custom labels
-        cleaned = re.sub(r"[_-]v?\d+$", "", stem)
-        return ArtifactKey(is_dark=False, kind=cleaned or stem, level=0)
-
-    is_dark = bool(m.group("dark"))
-    kind_raw = m.group("kind").lower()
-    kind = KIND_ALIASES.get(kind_raw, kind_raw)
-    level = int(m.group("level"))
-    return ArtifactKey(is_dark=is_dark, kind=kind, level=level)
-
+# ---------------------------------------------------------------------------
+# Image I/O (Unicode-safe on Windows)
+# ---------------------------------------------------------------------------
 
 def read_image_bgr(path: Path) -> np.ndarray:
-    """Read an image in BGR format, supporting Unicode paths on Windows."""
     data = np.fromfile(str(path), dtype=np.uint8)
     img = cv2.imdecode(data, cv2.IMREAD_COLOR)
     if img is None:
@@ -141,7 +140,6 @@ def read_image_bgr(path: Path) -> np.ndarray:
 
 
 def write_image_bgr(path: Path, img: np.ndarray) -> None:
-    """Write an image in BGR format, supporting Unicode paths on Windows."""
     path.parent.mkdir(parents=True, exist_ok=True)
     ext = path.suffix.lower() or ".png"
     ok, buf = cv2.imencode(ext, img)
@@ -150,205 +148,398 @@ def write_image_bgr(path: Path, img: np.ndarray) -> None:
     buf.tofile(str(path))
 
 
-def compute_center_lab_mean(bgr_patch: np.ndarray) -> np.ndarray:
-    """Compute mean CIELAB color of the central 60% of a patch (avoids border noise)."""
-    h, w = bgr_patch.shape[:2]
-    y0, y1 = int(h * 0.2), max(int(h * 0.8), int(h * 0.2) + 1)
-    x0, x1 = int(w * 0.2), max(int(w * 0.8), int(w * 0.2) + 1)
-    center = bgr_patch[y0:y1, x0:x1]
-    lab = cv2.cvtColor(center, cv2.COLOR_BGR2LAB).astype(np.float32)
-    return lab.mean(axis=(0, 1))
+# ---------------------------------------------------------------------------
+# QS Badge Polarity & Cross-Polarity Silhouette Matching
+# ---------------------------------------------------------------------------
+
+def badge_to_silhouette(bgr: np.ndarray, is_light: bool) -> np.ndarray:
+    """
+    Convert a cropped QS badge (Light or Dark) into a polarity-invariant 32x32
+    foreground silhouette so one template matches BOTH Light and Dark versions.
+    """
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    h, w = gray.shape
+    pad = max(2, min(h, w) // 8)
+    if h > pad * 2 + 4 and w > pad * 2 + 4:
+        gray = gray[pad:-pad, pad:-pad]
+
+    if is_light:
+        # Dark icon on white rounded square -> invert so icon is bright
+        fg = 255.0 - gray
+        fg = np.maximum(0.0, fg - np.percentile(fg, 20))
+    else:
+        # Bright/colored icon on black rounded square
+        fg = np.maximum(0.0, gray - np.percentile(gray, 25))
+
+    mx = float(fg.max())
+    if mx > 1e-3:
+        fg = fg / mx
+    return cv2.resize(fg, (32, 32), interpolation=cv2.INTER_AREA)
 
 
-def load_templates(template_dir: Path) -> list[TemplateSpec]:
-    """Load all PNG/JPG templates from a directory."""
-    if not template_dir.exists():
+def infer_badge_polarity(bgr: np.ndarray) -> str | None:
+    """
+    Classify a candidate QS badge patch as 'Light', 'Dark', or None (empty panel).
+      - Empty dark-grey UI panel: very flat (std < 5.0, mean < 120)
+      - Light QS badge: white rounded-square background (mean >= 120)
+      - Dark QS badge: black rounded-square background with icon inside (std >= 5.0, mean < 120, p15 < 24)
+    """
+    if bgr.size == 0:
+        return None
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    mean_val = float(gray.mean())
+    std_val = float(gray.std())
+    p15 = float(np.percentile(gray, 15))
+    p85 = float(np.percentile(gray, 85))
+
+    if mean_val >= 120.0 and p85 >= 180.0:
+        return "Light"
+    if std_val >= 5.0 and p15 <= 24.0:
+        return "Dark"
+    return None
+
+
+def tighten_badge_box(
+    img: np.ndarray,
+    search_box: tuple[int, int, int, int],
+) -> tuple[tuple[int, int, int, int], str] | None:
+    """
+    Locate and tightly crop a Light or Dark QS rounded-square badge inside search_box.
+    Returns ((x0, y0, x1, y1), polarity) or None if no QS badge is present.
+    """
+    sx0, sy0, sx1, sy1 = search_box
+    img_h, img_w = img.shape[:2]
+    sx0 = max(0, min(sx0, img_w - 1))
+    sy0 = max(0, min(sy0, img_h - 1))
+    sx1 = max(sx0 + 1, min(sx1, img_w))
+    sy1 = max(sy0 + 1, min(sy1, img_h))
+
+    sub = img[sy0:sy1, sx0:sx1]
+    if sub.shape[0] < 12 or sub.shape[1] < 12:
+        return None
+
+    gray = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
+    sh, sw = gray.shape
+
+    # 1. Check for Light QS badge (bright white rounded square)
+    light_mask = (gray >= 205).astype(np.uint8)
+    ys, xs = np.where(light_mask > 0)
+    if len(xs) >= (sh * sw) * 0.12:
+        bx0, bx1 = int(xs.min()), int(xs.max()) + 1
+        by0, by1 = int(ys.min()), int(ys.max()) + 1
+        bw, bh = bx1 - bx0, by1 - by0
+        if bw >= 14 and bh >= 14 and 0.65 <= (bw / bh) <= 1.55:
+            patch = sub[by0:by1, bx0:bx1]
+            if infer_badge_polarity(patch) == "Light":
+                return (sx0 + bx0, sy0 + by0, sx0 + bx1, sy0 + by1), "Light"
+
+    # 2. Check for Dark QS badge (black rounded square darker than surrounding panel)
+    dark_mask = (gray <= 22).astype(np.uint8)
+    ys, xs = np.where(dark_mask > 0)
+    if len(xs) >= (sh * sw) * 0.12:
+        bx0, bx1 = int(xs.min()), int(xs.max()) + 1
+        by0, by1 = int(ys.min()), int(ys.max()) + 1
+        bw, bh = bx1 - bx0, by1 - by0
+        if bw >= 14 and bh >= 14 and 0.65 <= (bw / bh) <= 1.55:
+            patch = sub[by0:by1, bx0:bx1]
+            if infer_badge_polarity(patch) == "Dark":
+                return (sx0 + bx0, sy0 + by0, sx0 + bx1, sy0 + by1), "Dark"
+
+    return None
+
+
+def pretty_tech_name(stem: str) -> str:
+    cleaned = re.sub(r"[_-](light|dark|v\d+|\d+)$", "", stem, flags=re.IGNORECASE)
+    cleaned = cleaned.replace("_", " ").replace("-", " ").strip()
+    return " ".join(w.capitalize() for w in cleaned.split()) or stem
+
+
+def load_qs_icons(icons_dir: Path) -> list[QsIconTemplate]:
+    """Load named QS tech badge templates from icons_dir (excluding unknown/ subfolder)."""
+    if not icons_dir.exists():
         return []
-
-    templates: list[TemplateSpec] = []
-    for path in sorted(template_dir.iterdir()):
+    templates: list[QsIconTemplate] = []
+    for path in sorted(icons_dir.iterdir()):
         if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
-        img = read_image_bgr(path)
-        artifact = parse_artifact_label(path.stem)
+        bgr = read_image_bgr(path)
+        pol = infer_badge_polarity(bgr)
+        is_light = pol == "Light"
+        if path.stem.lower().endswith("_light"):
+            is_light = True
+        elif path.stem.lower().endswith("_dark"):
+            is_light = False
         templates.append(
-            TemplateSpec(
+            QsIconTemplate(
                 name=path.stem,
-                artifact=artifact,
+                display_name=pretty_tech_name(path.stem),
                 path=path,
-                image=img,
-                lab_mean=compute_center_lab_mean(img),
+                silhouette=badge_to_silhouette(bgr, is_light=is_light),
             )
         )
     return templates
 
 
-def parse_roi(roi_str: str, img_w: int, img_h: int) -> tuple[int, int, int, int]:
-    """
-    Parse ROI string 'x,y,w,h'.
-    Values <= 1.0 are treated as fractions of image width/height; > 1.0 as pixels.
-    """
-    parts = [float(p.strip()) for p in roi_str.split(",")]
-    if len(parts) != 4:
-        raise ValueError("--roi must have 4 comma-separated values: x,y,w,h")
-    x, y, w, h = parts
-    if max(parts) <= 1.0:
-        rx = int(round(x * img_w))
-        ry = int(round(y * img_h))
-        rw = int(round(w * img_w))
-        rh = int(round(h * img_h))
-    else:
-        rx, ry, rw, rh = int(round(x)), int(round(y)), int(round(w)), int(round(h))
-
-    rx = max(0, min(rx, img_w - 1))
-    ry = max(0, min(ry, img_h - 1))
-    rw = max(1, min(rw, img_w - rx))
-    rh = max(1, min(rh, img_h - ry))
-    return rx, ry, rw, rh
-
-
-def box_iou(a: Detection, b: Detection) -> float:
-    ax2, ay2 = a.x + a.w, a.y + a.h
-    bx2, by2 = b.x + b.w, b.y + b.h
-    ix1, iy1 = max(a.x, b.x), max(a.y, b.y)
-    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
-    iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
-    inter = iw * ih
-    if inter == 0:
-        return 0.0
-    union = a.w * a.h + b.w * b.h - inter
-    return inter / union if union > 0 else 0.0
-
-
-def non_max_suppression(
-    detections: Sequence[Detection],
-    iou_threshold: float = 0.35,
-) -> list[Detection]:
-    """Cross-template NMS: keeps the highest-scoring detection at each location."""
-    ordered = sorted(detections, key=lambda d: d.score, reverse=True)
-    kept: list[Detection] = []
-    for cand in ordered:
-        cand_cx = cand.x + cand.w / 2.0
-        cand_cy = cand.y + cand.h / 2.0
-        duplicate = False
-        for prev in kept:
-            if box_iou(cand, prev) >= iou_threshold:
-                duplicate = True
-                break
-            prev_cx = prev.x + prev.w / 2.0
-            prev_cy = prev.y + prev.h / 2.0
-            min_dim = min(cand.w, cand.h, prev.w, prev.h)
-            if abs(cand_cx - prev_cx) < min_dim * 0.45 and abs(cand_cy - prev_cy) < min_dim * 0.45:
-                duplicate = True
-                break
-        if not duplicate:
-            kept.append(cand)
-    return kept
-
-
-def scan_image(
-    img: np.ndarray,
-    templates: Sequence[TemplateSpec],
-    threshold: float = 0.82,
-    scales: Sequence[float] = (1.0,),
-    roi: str | None = None,
-    color_check: bool = True,
-    max_lab_dist: float = 28.0,
-) -> list[Detection]:
-    """Detect all matching artifact templates in a BGR image."""
-    img_h, img_w = img.shape[:2]
-    offset_x, offset_y = 0, 0
-    search_img = img
-
-    if roi:
-        rx, ry, rw, rh = parse_roi(roi, img_w, img_h)
-        search_img = img[ry : ry + rh, rx : rx + rw]
-        offset_x, offset_y = rx, ry
-
-    sh, sw = search_img.shape[:2]
-    candidates: list[Detection] = []
-
+def match_qs_tech(
+    badge_bgr: np.ndarray,
+    polarity: str,
+    templates: Sequence[QsIconTemplate],
+    threshold: float = 0.68,
+) -> tuple[str | None, float]:
+    """Match a cropped QS badge against known tech silhouettes."""
+    if not templates:
+        return None, 0.0
+    sil = badge_to_silhouette(badge_bgr, is_light=(polarity == "Light"))
+    best_name: str | None = None
+    best_score = -1.0
     for tmpl in templates:
-        th0, tw0 = tmpl.image.shape[:2]
-        for scale in scales:
-            tw = max(4, int(round(tw0 * scale)))
-            th = max(4, int(round(th0 * scale)))
-            if tw >= sw or th >= sh:
-                continue
+        score = float(cv2.matchTemplate(sil, tmpl.silhouette, cv2.TM_CCOEFF_NORMED)[0, 0])
+        if score > best_score:
+            best_score = score
+            best_name = tmpl.display_name
+    if best_score >= threshold:
+        return best_name, best_score
+    return None, best_score
 
-            if scale == 1.0:
-                scaled_tmpl = tmpl.image
-            else:
-                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
-                scaled_tmpl = cv2.resize(tmpl.image, (tw, th), interpolation=interp)
 
-            result = cv2.matchTemplate(search_img, scaled_tmpl, cv2.TM_CCOEFF_NORMED)
-            ys, xs = np.where(result >= threshold)
-            if len(xs) == 0:
-                continue
+# ---------------------------------------------------------------------------
+# OCR & Shipments Row Parser
+# ---------------------------------------------------------------------------
 
-            # Local peak suppression per template+scale to keep candidate list fast
-            scores = result[ys, xs]
-            order = np.argsort(scores)[::-1]
-            local_kept: list[tuple[int, int]] = []
+_OCR_ENGINE = None
 
-            for idx in order:
-                x = int(xs[idx])
-                y = int(ys[idx])
-                score = float(scores[idx])
 
-                too_close = False
-                for kx, ky in local_kept:
-                    if abs(x - kx) < tw * 0.45 and abs(y - ky) < th * 0.45:
-                        too_close = True
-                        break
-                if too_close:
-                    continue
+def get_ocr_engine():
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _OCR_ENGINE = RapidOCR()
+    return _OCR_ENGINE
 
-                if color_check:
-                    patch = search_img[y : y + th, x : x + tw]
-                    patch_lab = compute_center_lab_mean(patch)
-                    # Weight chromatic channels (a, b) slightly more than lightness (L)
-                    diff = patch_lab - tmpl.lab_mean
-                    lab_dist = float(np.sqrt(0.5 * diff[0] ** 2 + diff[1] ** 2 + diff[2] ** 2))
-                    if lab_dist > max_lab_dist:
-                        continue
 
-                local_kept.append((x, y))
-                candidates.append(
-                    Detection(
-                        artifact=tmpl.artifact,
-                        template_name=tmpl.name,
-                        score=score,
-                        x=x + offset_x,
-                        y=y + offset_y,
-                        w=tw,
-                        h=th,
-                        scale=scale,
-                    )
+def run_ocr(img_bgr: np.ndarray) -> list[OcrBox]:
+    ocr = get_ocr_engine()
+    res, _ = ocr(img_bgr)
+    boxes: list[OcrBox] = []
+    for poly, text, score in (res or []):
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        boxes.append(
+            OcrBox(
+                x0=int(round(min(xs))),
+                y0=int(round(min(ys))),
+                x1=int(round(max(xs))),
+                y1=int(round(max(ys))),
+                text=str(text).strip(),
+                score=float(score),
+            )
+        )
+    return boxes
+
+
+def extract_planet_name(boxes: Sequence[OcrBox]) -> str | None:
+    """Find the planet name located right below the 'SHIPMENTS' header."""
+    shipments_box = next((b for b in boxes if b.text.upper() == "SHIPMENTS"), None)
+    if shipments_box is None:
+        return None
+
+    candidates = [
+        b
+        for b in boxes
+        if shipments_box.y1 - 5 <= b.y0 <= shipments_box.y1 + shipments_box.h * 2.5
+        and b.text.upper() not in {"SHIPMENT", "DESTINATION", "REWARD"}
+        and not re.match(r"^\d+/\d+$", b.text)
+    ]
+    if not candidates:
+        return None
+    # Closest horizontally to the SHIPMENTS header center
+    best = min(candidates, key=lambda b: abs(b.cx - shipments_box.cx))
+    return best.text
+
+
+def parse_shipments_screenshot(
+    img_bgr: np.ndarray,
+    qs_templates: Sequence[QsIconTemplate],
+    *,
+    qs_threshold: float = 0.68,
+    unknown_dir: Path | None = None,
+    unknown_cache: list[tuple[str, np.ndarray, Path]] | None = None,
+) -> tuple[str | None, list[DetectedArtifact]]:
+    """Parse all artifact rows from a Dark Nebula Shipments screenshot."""
+    boxes = run_ocr(img_bgr)
+    planet = extract_planet_name(boxes)
+
+    # 1. Anchor on every '<TYPE> ARTIFACT' line
+    anchors: list[tuple[OcrBox, str]] = []
+    for b in boxes:
+        m = ARTIFACT_TYPE_PATTERN.search(b.text)
+        if m:
+            anchors.append((b, m.group(1).capitalize()))
+    anchors.sort(key=lambda pair: pair[0].y0)
+
+    if not anchors:
+        return planet, []
+
+    # Estimate typical row height from spacing between consecutive anchors (or text height fallback)
+    if len(anchors) >= 2:
+        diffs = [anchors[i + 1][0].y0 - anchors[i][0].y0 for i in range(len(anchors) - 1)]
+        row_step = float(np.median(diffs))
+    else:
+        row_step = anchors[0][0].h * 5.2
+
+    results: list[DetectedArtifact] = []
+    if unknown_cache is None:
+        unknown_cache = []
+
+    for anchor_box, art_type in anchors:
+        row_top = int(anchor_box.y0 - row_step * 0.15)
+        row_bot = int(anchor_box.y0 + row_step * 0.90)
+
+        # 2. Level: directly below anchor_box
+        level = 0
+        level_candidates = [
+            b
+            for b in boxes
+            if anchor_box.y0 <= b.y0 <= anchor_box.y1 + anchor_box.h * 1.8
+            and abs(b.x0 - anchor_box.x0) <= anchor_box.w * 0.5
+        ]
+        for b in sorted(level_candidates, key=lambda x: x.y0):
+            m = LEVEL_PATTERN.search(b.text)
+            if m:
+                level = int(m.group(1))
+                break
+
+        # 3. Boost %: to the right of anchor_box within this row band
+        boost_pct = 0
+        boost_box: OcrBox | None = None
+        boost_candidates = [
+            b
+            for b in boxes
+            if b.x0 > anchor_box.x1
+            and row_top <= b.cy <= row_bot
+            and BOOST_PATTERN.search(b.text)
+        ]
+        if boost_candidates:
+            boost_box = min(boost_candidates, key=lambda b: abs(b.cy - (anchor_box.y0 + row_step * 0.65)))
+            m = BOOST_PATTERN.search(boost_box.text)
+            if m:
+                boost_pct = int(m.group(1))
+
+        # 4. QS Boosted Tech Badge: located directly above the right side of the boost % pill
+        qs_polarity: str | None = None
+        qs_tech: str | None = None
+        qs_badge_bbox: tuple[int, int, int, int] | None = None
+        qs_score: float | None = None
+        unknown_path_str: str | None = None
+
+        if boost_box is not None:
+            ph = float(boost_box.h)
+            # Search window above the right half of the boost % pill (scale-invariant)
+            sx0 = int(round(boost_box.x1 - ph * 1.25))
+            sx1 = int(round(boost_box.x1 + ph * 0.45))
+            sy0 = int(round(boost_box.y0 - ph * 1.95))
+            sy1 = int(round(boost_box.y0 - ph * 0.15))
+
+            found = tighten_badge_box(img_bgr, (sx0, sy0, sx1, sy1))
+            if found is not None:
+                qs_badge_bbox, qs_polarity = found
+                bx0, by0, bx1, by1 = qs_badge_bbox
+                badge_patch = img_bgr[by0:by1, bx0:bx1]
+
+                matched_name, score = match_qs_tech(
+                    badge_patch,
+                    qs_polarity,
+                    qs_templates,
+                    threshold=qs_threshold,
                 )
+                qs_score = score
+                if matched_name is not None:
+                    qs_tech = matched_name
+                else:
+                    # Deduplicate unknown QS icons across screenshots using cross-polarity silhouette
+                    sil = badge_to_silhouette(badge_patch, is_light=(qs_polarity == "Light"))
+                    reused_label: str | None = None
+                    reused_path: Path | None = None
+                    for u_label, u_sil, u_path in unknown_cache:
+                        s = float(cv2.matchTemplate(sil, u_sil, cv2.TM_CCOEFF_NORMED)[0, 0])
+                        if s >= qs_threshold:
+                            reused_label = u_label
+                            reused_path = u_path
+                            break
 
-    return non_max_suppression(candidates)
+                    if reused_label is not None:
+                        qs_tech = reused_label
+                        unknown_path_str = str(reused_path)
+                    else:
+                        idx = len(unknown_cache) + 1
+                        u_label = f"Unknown #{idx}"
+                        u_file = (unknown_dir or Path("qs_icons") / "unknown") / f"unknown_{idx}_{qs_polarity.lower()}.png"
+                        if unknown_dir is not None:
+                            write_image_bgr(u_file, badge_patch)
+                        unknown_cache.append((u_label, sil, u_file))
+                        qs_tech = u_label
+                        unknown_path_str = str(u_file)
+
+        row_right = max(
+            anchor_box.x1,
+            boost_box.x1 if boost_box else anchor_box.x1,
+            qs_badge_bbox[2] if qs_badge_bbox else anchor_box.x1,
+        )
+        art_key = ArtifactKey(
+            artifact_type=art_type,
+            level=level,
+            boost_pct=boost_pct,
+            qs_polarity=qs_polarity,
+            qs_tech=qs_tech,
+        )
+        results.append(
+            DetectedArtifact(
+                artifact=art_key,
+                planet=planet,
+                row_bbox=(anchor_box.x0, max(0, row_top), row_right, row_bot),
+                boost_bbox=(boost_box.x0, boost_box.y0, boost_box.x1, boost_box.y1) if boost_box else None,
+                qs_badge_bbox=qs_badge_bbox,
+                qs_match_score=qs_score,
+                unknown_badge_path=unknown_path_str,
+            )
+        )
+
+    return planet, results
 
 
-def draw_debug_overlay(img: np.ndarray, detections: Sequence[Detection]) -> np.ndarray:
-    """Draw bounding boxes and labels onto a copy of the image for visual verification."""
-    out = img.copy()
-    colors = {
-        "orb": (0, 215, 255),   # Gold (BGR)
-        "tet": (255, 200, 0),   # Cyan
-        "cry": (255, 100, 220), # Magenta/Violet
-    }
+# ---------------------------------------------------------------------------
+# Debug Overlay & Discord Formatting
+# ---------------------------------------------------------------------------
+
+def draw_debug_overlay(img_bgr: np.ndarray, detections: Sequence[DetectedArtifact]) -> np.ndarray:
+    out = img_bgr.copy()
     for det in detections:
-        color = colors.get(det.artifact.kind, (80, 255, 80))
-        if det.artifact.is_dark:
-            color = (220, 80, 255)
-        cv2.rectangle(out, (det.x, det.y), (det.x + det.w, det.y + det.h), color, 2)
-        label = f"{det.artifact.canonical_label} ({det.score:.2f})"
-        ty = max(16, det.y - 6)
-        cv2.putText(out, label, (det.x, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(out, label, (det.x, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+        a = det.artifact
+        rx0, ry0, rx1, ry1 = det.row_bbox
+        color = (0, 220, 255) if a.qs_polarity else (120, 220, 120)
+        cv2.rectangle(out, (rx0, ry0), (rx1, ry1), color, 2)
+
+        if det.qs_badge_bbox:
+            bx0, by0, bx1, by1 = det.qs_badge_bbox
+            bcolor = (255, 255, 255) if a.qs_polarity == "Light" else (255, 80, 220)
+            cv2.rectangle(out, (bx0 - 2, by0 - 2), (bx1 + 2, by1 + 2), bcolor, 2)
+
+        tag = f"{a.artifact_type} L{a.level} +{a.boost_pct}%"
+        if a.qs_polarity:
+            tag += f" [{a.qs_polarity} QS: {a.qs_tech}]"
+        ty = max(18, ry0 - 6)
+        cv2.putText(out, tag, (rx0, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(out, tag, (rx0, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 1, cv2.LINE_AA)
     return out
+
+
+def format_artifact_item(art: ArtifactKey, qty: int) -> str:
+    details = [f"+{art.boost_pct}%"] if art.boost_pct > 0 else []
+    if art.qs_polarity:
+        tech_part = f": {art.qs_tech}" if art.qs_tech else ""
+        details.append(f"{art.qs_polarity} QS{tech_part}")
+    detail_str = f" ({', '.join(details)})" if details else ""
+    return f"{qty}x {art.artifact_type}{detail_str}"
 
 
 def format_discord_message(
@@ -359,15 +550,13 @@ def format_discord_message(
     ign: str | None = None,
     note: str | None = None,
 ) -> str:
-    """Format aggregated artifact counts into a Discord-ready trade message."""
     total = sum(counts.values())
     if total == 0:
         return "No artifacts detected."
 
-    # Group by (is_dark, level)
-    grouped: dict[tuple[bool, int], list[tuple[ArtifactKey, int]]] = defaultdict(list)
+    by_level: dict[int, list[tuple[ArtifactKey, int]]] = defaultdict(list)
     for art, qty in sorted(counts.items(), key=lambda kv: kv[0].sort_key()):
-        grouped[(art.is_dark, art.level)].append((art, qty))
+        by_level[art.level].append((art, qty))
 
     lines: list[str] = []
     header = f"**[WTS] Artifacts ({total} total)**"
@@ -375,17 +564,17 @@ def format_discord_message(
         header += f" — IGN: `{ign}`"
     lines.append(header)
 
-    for (is_dark, level), items in sorted(grouped.items(), key=lambda kv: (1 if kv[0][0] else 0, -kv[0][1])):
-        tier = f"DRS{level}" if (is_dark and level > 0) else (f"RS{level}" if level > 0 else "Other")
-        tier_total = sum(q for _, q in items)
-
+    for level in sorted(by_level.keys(), reverse=True):
+        items = by_level[level]
+        lvl_label = f"Lvl {level}" if level > 0 else "Other"
         if style == "detailed":
-            lines.append(f"• **{tier}** ({tier_total}):")
+            lvl_total = sum(q for _, q in items)
+            lines.append(f"• **{lvl_label}** ({lvl_total}):")
             for art, qty in items:
-                lines.append(f"  - {qty}x {art.display_kind}")
+                lines.append(f"  - {format_artifact_item(art, qty)}")
         else:
-            parts = [f"{qty}x {art.display_kind}" for art, qty in items]
-            lines.append(f"• **{tier}:** {', '.join(parts)}")
+            parts = [format_artifact_item(art, qty) for art, qty in items]
+            lines.append(f"• **{lvl_label}:** {', '.join(parts)}")
 
     if want:
         lines.append(f"**[WTB]** {want}")
@@ -396,10 +585,8 @@ def format_discord_message(
 
 
 def copy_to_clipboard(text: str) -> bool:
-    """Copy text to the OS clipboard without requiring extra packages."""
     try:
         if sys.platform == "win32":
-            # PowerShell Set-Clipboard preserves UTF-8 characters (like bullet points & em-dashes)
             subprocess.run(
                 [
                     "powershell",
@@ -437,65 +624,37 @@ def collect_image_paths(inputs: Sequence[str]) -> list[Path]:
     return paths
 
 
-def resolve_template_dir(base_dir: Path, profile: str) -> Path:
-    return base_dir / profile
-
-
-def next_template_path(template_dir: Path, label: str) -> Path:
-    """Return templates/<profile>/<label>.png, adding _2, _3 if it already exists."""
-    clean = re.sub(r"[^a-zA-Z0-9_-]+", "_", label.strip().lower()).strip("_")
-    if not clean:
-        clean = "artifact"
-    candidate = template_dir / f"{clean}.png"
-    if not candidate.exists():
-        return candidate
-    idx = 2
-    while True:
-        candidate = template_dir / f"{clean}_{idx}.png"
-        if not candidate.exists():
-            return candidate
-        idx += 1
-
-
 # ---------------------------------------------------------------------------
-# Interactive Visual Cropper (Tkinter)
+# Interactive QS Badge Cropper (Tkinter)
 # ---------------------------------------------------------------------------
 
-def run_crop_gui(image_path: Path, template_dir: Path) -> int:
+def run_crop_qs_gui(image_path: Path, icons_dir: Path) -> int:
     import tkinter as tk
     from tkinter import messagebox
     from PIL import Image, ImageTk
 
-    template_dir.mkdir(parents=True, exist_ok=True)
+    icons_dir.mkdir(parents=True, exist_ok=True)
     bgr = read_image_bgr(image_path)
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     orig_h, orig_w = rgb.shape[:2]
 
     root = tk.Tk()
-    root.title(f"HS Artifact Template Cropper — {image_path.name} ({template_dir.name})")
+    root.title(f"HS QS Tech Badge Cropper — {image_path.name}")
 
-    screen_w = root.winfo_screenwidth()
-    screen_h = root.winfo_screenheight()
-    max_w = int(screen_w * 0.88)
-    max_h = int(screen_h * 0.78)
-    display_scale = min(1.0, max_w / orig_w, max_h / orig_h)
-    disp_w = max(1, int(round(orig_w * display_scale)))
-    disp_h = max(1, int(round(orig_h * display_scale)))
+    max_w = int(root.winfo_screenwidth() * 0.88)
+    max_h = int(root.winfo_screenheight() * 0.78)
+    scale = min(1.0, max_w / orig_w, max_h / orig_h)
+    disp_w, disp_h = max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale)))
 
     pil_img = Image.fromarray(rgb)
-    if display_scale < 1.0:
-        pil_disp = pil_img.resize((disp_w, disp_h), Image.Resampling.LANCZOS)
-    else:
-        pil_disp = pil_img
+    pil_disp = pil_img.resize((disp_w, disp_h), Image.Resampling.LANCZOS) if scale < 1.0 else pil_img
     tk_img = ImageTk.PhotoImage(pil_disp)
 
-    # Top instructions
-    info = tk.Label(
+    tk.Label(
         root,
-        text="Drag a box tightly around an artifact icon + its level badge, type a label (e.g. orb10, tet10, cry10, dorb10), then press Enter or click Save.",
+        text="Drag a box tightly around a QS tech rounded-square badge, type the tech name (e.g. 'Omega Shield'), and press Enter.",
         pady=6,
-    )
-    info.pack()
+    ).pack()
 
     canvas = tk.Canvas(root, width=disp_w, height=disp_h, cursor="cross")
     canvas.pack()
@@ -503,94 +662,73 @@ def run_crop_gui(image_path: Path, template_dir: Path) -> int:
 
     controls = tk.Frame(root, pady=8)
     controls.pack()
-
-    tk.Label(controls, text="Label:").pack(side=tk.LEFT, padx=(0, 6))
-    label_var = tk.StringVar()
-    entry = tk.Entry(controls, textvariable=label_var, width=18, font=("Segoe UI", 11))
+    tk.Label(controls, text="QS Tech Name:").pack(side=tk.LEFT, padx=(0, 6))
+    name_var = tk.StringVar()
+    entry = tk.Entry(controls, textvariable=name_var, width=22, font=("Segoe UI", 11))
     entry.pack(side=tk.LEFT, padx=(0, 8))
 
-    status_var = tk.StringVar(value=f"Saving to: {template_dir}")
-    saved_count = [0]
-    selection: dict[str, int | None] = {"x0": None, "y0": None, "x1": None, "y1": None, "rect": None}
+    status_var = tk.StringVar(value=f"Saving to: {icons_dir}")
+    saved = [0]
+    sel: dict[str, int | None] = {"x0": None, "y0": None, "x1": None, "y1": None, "rect": None}
 
-    def on_mouse_down(event: tk.Event) -> None:
-        selection["x0"] = event.x
-        selection["y0"] = event.y
-        selection["x1"] = event.x
-        selection["y1"] = event.y
-        if selection["rect"] is not None:
-            canvas.delete(selection["rect"])
-        selection["rect"] = canvas.create_rectangle(
-            event.x, event.y, event.x, event.y, outline="#00FF66", width=2
-        )
+    def on_down(ev: tk.Event) -> None:
+        sel["x0"], sel["y0"], sel["x1"], sel["y1"] = ev.x, ev.y, ev.x, ev.y
+        if sel["rect"] is not None:
+            canvas.delete(sel["rect"])
+        sel["rect"] = canvas.create_rectangle(ev.x, ev.y, ev.x, ev.y, outline="#00FF66", width=2)
 
-    def on_mouse_drag(event: tk.Event) -> None:
-        if selection["rect"] is None:
+    def on_drag(ev: tk.Event) -> None:
+        if sel["rect"] is None:
             return
-        selection["x1"] = max(0, min(event.x, disp_w))
-        selection["y1"] = max(0, min(event.y, disp_h))
-        canvas.coords(
-            selection["rect"],
-            selection["x0"],
-            selection["y0"],
-            selection["x1"],
-            selection["y1"],
-        )
+        sel["x1"] = max(0, min(ev.x, disp_w))
+        sel["y1"] = max(0, min(ev.y, disp_h))
+        canvas.coords(sel["rect"], sel["x0"], sel["y0"], sel["x1"], sel["y1"])
 
-    def on_mouse_up(event: tk.Event) -> None:
-        on_mouse_drag(event)
+    def on_up(ev: tk.Event) -> None:
+        on_drag(ev)
         entry.focus_set()
 
-    def save_selection(_event: object = None) -> None:
-        if selection["x0"] is None or selection["x1"] is None:
-            messagebox.showwarning("No Selection", "Drag a box around an artifact icon first.")
+    def save_badge(_ev: object = None) -> None:
+        if sel["x0"] is None or sel["x1"] is None:
+            messagebox.showwarning("No Selection", "Drag a box around a QS badge first.")
             return
-        x0 = min(selection["x0"], selection["x1"])
-        x1 = max(selection["x0"], selection["x1"])
-        y0 = min(selection["y0"], selection["y1"])
-        y1 = max(selection["y0"], selection["y1"])
+        x0, x1 = min(sel["x0"], sel["x1"]), max(sel["x0"], sel["x1"])
+        y0, y1 = min(sel["y0"], sel["y1"]), max(sel["y0"], sel["y1"])
         if (x1 - x0) < 6 or (y1 - y0) < 6:
-            messagebox.showwarning("Selection Too Small", "Draw a larger box around the icon.")
+            messagebox.showwarning("Too Small", "Draw a larger box around the QS badge.")
             return
-
-        label = label_var.get().strip()
-        if not label:
-            messagebox.showwarning("Missing Label", "Type a label like orb10, tet10, cry10, or dorb10.")
+        raw_name = name_var.get().strip()
+        if not raw_name:
+            messagebox.showwarning("Missing Name", "Enter the QS tech name.")
             entry.focus_set()
             return
 
-        # Map back to original image pixels
-        ox0 = max(0, int(round(x0 / display_scale)))
-        oy0 = max(0, int(round(y0 / display_scale)))
-        ox1 = min(orig_w, int(round(x1 / display_scale)))
-        oy1 = min(orig_h, int(round(y1 / display_scale)))
+        ox0, oy0 = max(0, int(round(x0 / scale))), max(0, int(round(y0 / scale)))
+        ox1, oy1 = min(orig_w, int(round(x1 / scale))), min(orig_h, int(round(y1 / scale)))
+        crop = bgr[oy0:oy1, ox0:ox1]
+        pol = infer_badge_polarity(crop) or "unknown"
+        slug = re.sub(r"[^a-zA-Z0-9]+", "_", raw_name.lower()).strip("_")
+        out_path = icons_dir / f"{slug}.png"
+        idx = 2
+        while out_path.exists():
+            out_path = icons_dir / f"{slug}_{idx}.png"
+            idx += 1
+        write_image_bgr(out_path, crop)
+        saved[0] += 1
+        status_var.set(f"Saved {out_path.name} ({pol} QS, {crop.shape[1]}x{crop.shape[0]}px) | Total: {saved[0]}")
+        name_var.set("")
 
-        crop_bgr = bgr[oy0:oy1, ox0:ox1]
-        out_path = next_template_path(template_dir, label)
-        write_image_bgr(out_path, crop_bgr)
-        saved_count[0] += 1
-        parsed = parse_artifact_label(out_path.stem)
-        status_var.set(
-            f"Saved {out_path.name} ({crop_bgr.shape[1]}x{crop_bgr.shape[0]}px -> {parsed.tier_label} {parsed.display_kind}) | Total saved: {saved_count[0]}"
-        )
-        label_var.set("")
+    tk.Button(controls, text="Save Badge (Enter)", command=save_badge).pack(side=tk.LEFT, padx=(0, 8))
+    tk.Button(controls, text="Done", command=root.destroy).pack(side=tk.LEFT)
+    tk.Label(root, textvariable=status_var, fg="#226622", pady=4).pack()
 
-    save_btn = tk.Button(controls, text="Save Template (Enter)", command=save_selection)
-    save_btn.pack(side=tk.LEFT, padx=(0, 8))
-
-    done_btn = tk.Button(controls, text="Done", command=root.destroy)
-    done_btn.pack(side=tk.LEFT)
-
-    status_label = tk.Label(root, textvariable=status_var, fg="#226622", pady=4)
-    status_label.pack()
-
-    canvas.bind("<ButtonPress-1>", on_mouse_down)
-    canvas.bind("<B1-Motion>", on_mouse_drag)
-    canvas.bind("<ButtonRelease-1>", on_mouse_up)
-    entry.bind("<Return>", save_selection)
+    canvas.bind("<ButtonPress-1>", on_down)
+    canvas.bind("<B1-Motion>", on_drag)
+    canvas.bind("<ButtonRelease-1>", on_up)
+    entry.bind("<Return>", save_badge)
 
     root.mainloop()
-    print(f"Saved {saved_count[0]} template(s) to {template_dir}")
+    print(f"Saved {saved[0]} QS badge template(s) to {icons_dir}")
     return 0
 
 
@@ -598,45 +736,29 @@ def run_crop_gui(image_path: Path, template_dir: Path) -> int:
 # CLI Commands
 # ---------------------------------------------------------------------------
 
-def parse_scales(scales_str: str) -> tuple[float, ...]:
-    vals = tuple(float(s.strip()) for s in scales_str.split(",") if s.strip())
-    if not vals:
-        raise ValueError("--scales must contain at least one positive number")
-    return vals
-
-
 def cmd_scan(args: argparse.Namespace) -> int:
-    template_dir = resolve_template_dir(Path(args.templates_dir), args.profile)
-    templates = load_templates(template_dir)
-    if not templates:
-        print(
-            f"No templates found in {template_dir}.\n"
-            f"Run: python hs_arts.py crop <screenshot.png> --profile {args.profile}",
-            file=sys.stderr,
-        )
-        return 1
-
+    icons_dir = Path(args.qs_icons_dir)
+    qs_templates = load_qs_icons(icons_dir)
     images = collect_image_paths(args.inputs)
     if not images:
         print("No input images found.", file=sys.stderr)
         return 1
 
-    scales = parse_scales(args.scales)
-    total_counts: Counter[ArtifactKey] = Counter()
-    per_file_results: list[dict] = []
-
+    unknown_dir = icons_dir / "unknown"
     debug_dir = Path(args.debug_dir) if args.debug_dir else None
+
+    total_counts: Counter[ArtifactKey] = Counter()
+    unknown_cache: list[tuple[str, np.ndarray, Path]] = []
+    file_reports: list[dict] = []
 
     for img_path in images:
         img = read_image_bgr(img_path)
-        detections = scan_image(
+        planet, detections = parse_shipments_screenshot(
             img,
-            templates,
-            threshold=args.threshold,
-            scales=scales,
-            roi=args.roi,
-            color_check=not args.no_color_check,
-            max_lab_dist=args.max_color_dist,
+            qs_templates,
+            qs_threshold=args.qs_threshold,
+            unknown_dir=unknown_dir,
+            unknown_cache=unknown_cache,
         )
         file_counts = Counter(d.artifact for d in detections)
         total_counts.update(file_counts)
@@ -645,20 +767,36 @@ def cmd_scan(args: argparse.Namespace) -> int:
             overlay = draw_debug_overlay(img, detections)
             write_image_bgr(debug_dir / f"debug_{img_path.name}", overlay)
 
-        per_file_results.append(
+        file_reports.append(
             {
                 "file": str(img_path),
+                "planet": planet,
                 "count": len(detections),
-                "artifacts": {k.canonical_label: v for k, v in sorted(file_counts.items(), key=lambda kv: kv[0].sort_key())},
+                "artifacts": [
+                    {
+                        "type": d.artifact.artifact_type,
+                        "level": d.artifact.level,
+                        "boost_pct": d.artifact.boost_pct,
+                        "qs_polarity": d.artifact.qs_polarity,
+                        "qs_tech": d.artifact.qs_tech,
+                        "qs_match_score": round(d.qs_match_score, 3) if d.qs_match_score is not None else None,
+                        "unknown_badge_path": d.unknown_badge_path,
+                    }
+                    for d in detections
+                ],
             }
         )
 
         if not args.json and args.verbose:
-            summary = ", ".join(
-                f"{v}x {k.tier_label} {k.display_kind}"
-                for k, v in sorted(file_counts.items(), key=lambda kv: kv[0].sort_key())
-            )
-            print(f"[{img_path.name}] {summary or 'none'}")
+            label = f"{img_path.name}" + (f" ({planet})" if planet else "")
+            if not detections:
+                print(f"[{label}] none")
+            else:
+                parts = [
+                    format_artifact_item(k, v) + f" [L{k.level}]"
+                    for k, v in sorted(file_counts.items(), key=lambda kv: kv[0].sort_key())
+                ]
+                print(f"[{label}] " + "; ".join(parts))
 
     message = format_discord_message(
         total_counts,
@@ -671,13 +809,17 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if args.json:
         payload = {
             "total": sum(total_counts.values()),
-            "counts": {k.canonical_label: v for k, v in sorted(total_counts.items(), key=lambda kv: kv[0].sort_key())},
             "discord_message": message,
-            "files": per_file_results,
+            "files": file_reports,
         }
         print(json.dumps(payload, indent=2))
     else:
         print("\n" + message)
+        if unknown_cache:
+            print(f"\nSaved {len(unknown_cache)} unlabeled QS badge(s) to {unknown_dir}:")
+            for u_label, _, u_path in unknown_cache:
+                print(f"  {u_label}: {u_path}")
+            print('Name them once with: python hs_arts.py label-badge <path> "<Tech Name>"')
         if debug_dir:
             print(f"\nDebug overlays written to: {debug_dir.resolve()}")
         if not args.no_copy and sum(total_counts.values()) > 0:
@@ -690,22 +832,16 @@ def cmd_scan(args: argparse.Namespace) -> int:
 def cmd_capture(args: argparse.Namespace) -> int:
     import mss
 
-    template_dir = resolve_template_dir(Path(args.templates_dir), args.profile)
-    templates = load_templates(template_dir)
-    if not templates:
-        print(
-            f"No templates found in {template_dir}.\n"
-            f"Take one Steam screenshot and run: python hs_arts.py crop <screenshot.png> --profile {args.profile}",
-            file=sys.stderr,
-        )
-        return 1
-
-    scales = parse_scales(args.scales)
+    icons_dir = Path(args.qs_icons_dir)
+    qs_templates = load_qs_icons(icons_dir)
+    unknown_dir = icons_dir / "unknown"
     debug_dir = Path(args.debug_dir) if args.debug_dir else None
-    history: list[Counter[ArtifactKey]] = []
 
-    print(f"Loaded {len(templates)} template(s) from {template_dir}.")
-    print("Click a planet in Hades' Star, then:")
+    history: list[tuple[str | None, Counter[ArtifactKey]]] = []
+    unknown_cache: list[tuple[str, np.ndarray, Path]] = []
+
+    print(f"Loaded {len(qs_templates)} QS tech icon(s) from {icons_dir}.")
+    print("Open a planet's SHIPMENTS screen in Hades' Star on Steam, then:")
     print("  [Enter]   Capture screen & count artifacts on this planet")
     print("  u + Enter Undo last capture")
     print("  d + Enter Done -> generate & copy Discord trade message")
@@ -713,11 +849,10 @@ def cmd_capture(args: argparse.Namespace) -> int:
 
     with mss.mss() as sct:
         monitors = sct.monitors
-        mon_idx = args.monitor
-        if mon_idx < 0 or mon_idx >= len(monitors):
-            print(f"Invalid monitor index {mon_idx}. Available: 0..{len(monitors) - 1}", file=sys.stderr)
+        if args.monitor < 0 or args.monitor >= len(monitors):
+            print(f"Invalid monitor index {args.monitor}. Available: 0..{len(monitors) - 1}", file=sys.stderr)
             return 1
-        monitor = monitors[mon_idx]
+        monitor = monitors[args.monitor]
 
         snap_num = 0
         while True:
@@ -728,39 +863,40 @@ def cmd_capture(args: argparse.Namespace) -> int:
                 break
             if cmd == "u":
                 if history:
-                    removed = history.pop()
-                    print(f"  Undid last capture ({sum(removed.values())} artifacts removed).")
+                    pl, removed = history.pop()
+                    print(f"  Undid {pl or 'last capture'} ({sum(removed.values())} artifacts removed).")
                 else:
                     print("  Nothing to undo.")
                 continue
 
             raw = np.array(sct.grab(monitor))
             bgr = cv2.cvtColor(raw, cv2.COLOR_BGRA2BGR)
-            detections = scan_image(
+            planet, detections = parse_shipments_screenshot(
                 bgr,
-                templates,
-                threshold=args.threshold,
-                scales=scales,
-                roi=args.roi,
-                color_check=not args.no_color_check,
-                max_lab_dist=args.max_color_dist,
+                qs_templates,
+                qs_threshold=args.qs_threshold,
+                unknown_dir=unknown_dir,
+                unknown_cache=unknown_cache,
             )
             counts = Counter(d.artifact for d in detections)
-            history.append(counts)
+            history.append((planet, counts))
             snap_num += 1
 
             if debug_dir:
                 overlay = draw_debug_overlay(bgr, detections)
                 write_image_bgr(debug_dir / f"capture_{snap_num:02d}.png", overlay)
 
-            summary = ", ".join(
-                f"{v}x {k.tier_label} {k.display_kind}"
-                for k, v in sorted(counts.items(), key=lambda kv: kv[0].sort_key())
-            )
-            print(f"  Found: {summary or 'none'}")
+            if not detections:
+                print(f"  [{planet or 'Unknown planet'}] No artifacts found.")
+            else:
+                parts = [
+                    format_artifact_item(k, v) + f" [L{k.level}]"
+                    for k, v in sorted(counts.items(), key=lambda kv: kv[0].sort_key())
+                ]
+                print(f"  [{planet or 'Planet'}] " + "; ".join(parts))
 
     total_counts: Counter[ArtifactKey] = Counter()
-    for c in history:
+    for _, c in history:
         total_counts.update(c)
 
     message = format_discord_message(
@@ -777,73 +913,80 @@ def cmd_capture(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_list_templates(args: argparse.Namespace) -> int:
-    template_dir = resolve_template_dir(Path(args.templates_dir), args.profile)
-    templates = load_templates(template_dir)
-    if not templates:
-        print(f"No templates in {template_dir}")
+def cmd_label_badge(args: argparse.Namespace) -> int:
+    src = Path(args.badge_path)
+    if not src.is_file():
+        print(f"Badge file not found: {src}", file=sys.stderr)
+        return 1
+    icons_dir = Path(args.qs_icons_dir)
+    icons_dir.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", args.tech_name.strip().lower()).strip("_")
+    if not slug:
+        print("Tech name cannot be empty.", file=sys.stderr)
+        return 1
+    dest = icons_dir / f"{slug}.png"
+    idx = 2
+    while dest.exists():
+        dest = icons_dir / f"{slug}_{idx}.png"
+        idx += 1
+    shutil.copy2(src, dest)
+    if args.delete_source:
+        src.unlink(missing_ok=True)
+    print(f"Saved QS tech icon '{pretty_tech_name(dest.stem)}' -> {dest}")
+    return 0
+
+
+def cmd_list_icons(args: argparse.Namespace) -> int:
+    icons_dir = Path(args.qs_icons_dir)
+    icons = load_qs_icons(icons_dir)
+    if not icons:
+        print(f"No named QS tech icons in {icons_dir}")
         return 0
-    print(f"Templates in {template_dir} ({len(templates)}):")
-    for t in templates:
-        h, w = t.image.shape[:2]
-        print(f"  - {t.path.name:20s} -> {t.artifact.tier_label:5s} {t.artifact.display_kind:14s} ({w}x{h}px)")
+    print(f"Named QS tech icons in {icons_dir} ({len(icons)}):")
+    for ic in icons:
+        print(f"  - {ic.path.name:28s} -> {ic.display_name}")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hs_arts.py",
-        description="Count Hades' Star artifacts from screenshots and generate Discord trade messages.",
+        description="Scan Hades' Star: Dark Nebula Shipments screenshots and generate Discord trade messages.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # Shared options helper
-    def add_common_args(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--profile", default="steam", help="Template profile folder name (e.g. steam, mobile).")
-        p.add_argument("--templates-dir", default="templates", help="Base directory for templates (default: templates).")
+    def add_common_scan_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--qs-icons-dir", default="qs_icons", help="Directory for named QS tech badge icons (default: qs_icons).")
+        p.add_argument("--qs-threshold", type=float, default=0.68, help="QS badge silhouette match threshold (default: 0.68).")
+        p.add_argument("--style", choices=["compact", "detailed"], default="compact", help="Discord message format style.")
+        p.add_argument("--want", default=None, help="Optional WTB line, e.g. 'Lvl 11 Weapon (1:1)'.")
+        p.add_argument("--ign", default=None, help="Optional in-game name for header.")
+        p.add_argument("--note", default=None, help="Optional footer note.")
+        p.add_argument("--debug-dir", default=None, help="Directory to write annotated verification overlays.")
+        p.add_argument("--no-copy", action="store_true", help="Do not copy Discord message to clipboard.")
 
-    def add_scan_args(p: argparse.ArgumentParser) -> None:
-        add_common_args(p)
-        p.add_argument("--threshold", type=float, default=0.82, help="Match threshold 0..1 (default: 0.82).")
-        p.add_argument(
-            "--scales",
-            default="1.0",
-            help="Comma-separated scale factors for multi-scale matching (e.g. 0.9,0.95,1.0,1.05,1.1).",
-        )
-        p.add_argument(
-            "--roi",
-            default=None,
-            help="Optional region of interest 'x,y,w,h' (0..1 fractions or pixels) to restrict scanning.",
-        )
-        p.add_argument("--no-color-check", action="store_true", help="Disable CIELAB color verification.")
-        p.add_argument("--max-color-dist", type=float, default=28.0, help="Max CIELAB color distance (default: 28.0).")
-        p.add_argument("--style", choices=["compact", "detailed"], default="compact", help="Discord message style.")
-        p.add_argument("--want", default=None, help="Optional WTB line, e.g. 'RS10 Tet (1:1 swap)'.")
-        p.add_argument("--ign", default=None, help="Optional in-game name to include in header.")
-        p.add_argument("--note", default=None, help="Optional extra footer line.")
-        p.add_argument("--debug-dir", default=None, help="Directory to save annotated verification screenshots.")
-        p.add_argument("--no-copy", action="store_true", help="Do not copy result to clipboard.")
+    p_scan = sub.add_parser("scan", help="Scan Shipments screenshot file(s) or a folder.")
+    p_scan.add_argument("inputs", nargs="+", help="Screenshot file(s) or folder(s).")
+    add_common_scan_args(p_scan)
+    p_scan.add_argument("-v", "--verbose", action="store_true", help="Print per-planet breakdown.")
+    p_scan.add_argument("--json", action="store_true", help="Output structured JSON.")
 
-    # crop
-    p_crop = sub.add_parser("crop", help="Interactively crop artifact icon templates from a screenshot.")
-    p_crop.add_argument("image", help="Path to a screenshot containing artifact icons.")
-    add_common_args(p_crop)
+    p_cap = sub.add_parser("capture", help="Interactively capture planet Shipments live on Steam.")
+    add_common_scan_args(p_cap)
+    p_cap.add_argument("--monitor", type=int, default=1, help="Monitor index for mss capture (default: 1).")
 
-    # scan
-    p_scan = sub.add_parser("scan", help="Scan screenshot file(s) or a folder and generate a Discord trade message.")
-    p_scan.add_argument("inputs", nargs="+", help="Image file(s) or folder(s) of screenshots.")
-    add_scan_args(p_scan)
-    p_scan.add_argument("-v", "--verbose", action="store_true", help="Print per-screenshot counts.")
-    p_scan.add_argument("--json", action="store_true", help="Output JSON instead of formatted text.")
+    p_crop = sub.add_parser("crop-qs", help="Interactively crop QS tech badges from any screenshot (e.g. Research Station).")
+    p_crop.add_argument("image", help="Screenshot path.")
+    p_crop.add_argument("--qs-icons-dir", default="qs_icons", help="Directory to save named QS tech icons.")
 
-    # capture
-    p_cap = sub.add_parser("capture", help="Interactively capture planets live on Steam and count artifacts.")
-    add_scan_args(p_cap)
-    p_cap.add_argument("--monitor", type=int, default=1, help="Monitor index for mss capture (default: 1 = primary).")
+    p_lbl = sub.add_parser("label-badge", help="Promote an unknown QS badge crop into qs_icons/ with a tech name.")
+    p_lbl.add_argument("badge_path", help="Path to the cropped badge PNG (e.g. qs_icons/unknown/unknown_1_dark.png).")
+    p_lbl.add_argument("tech_name", help="Human-readable tech name (e.g. 'Omega Shield').")
+    p_lbl.add_argument("--qs-icons-dir", default="qs_icons", help="Directory for named QS tech icons.")
+    p_lbl.add_argument("--delete-source", action="store_true", help="Remove the source unknown badge file after copying.")
 
-    # list-templates
-    p_list = sub.add_parser("list-templates", help="List loaded templates for a profile.")
-    add_common_args(p_list)
+    p_list = sub.add_parser("list-icons", help="List named QS tech icons.")
+    p_list.add_argument("--qs-icons-dir", default="qs_icons", help="Directory for named QS tech icons.")
 
     return parser
 
@@ -852,15 +995,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "crop":
-        template_dir = resolve_template_dir(Path(args.templates_dir), args.profile)
-        return run_crop_gui(Path(args.image), template_dir)
     if args.command == "scan":
         return cmd_scan(args)
     if args.command == "capture":
         return cmd_capture(args)
-    if args.command == "list-templates":
-        return cmd_list_templates(args)
+    if args.command == "crop-qs":
+        return run_crop_qs_gui(Path(args.image), Path(args.qs_icons_dir))
+    if args.command == "label-badge":
+        return cmd_label_badge(args)
+    if args.command == "list-icons":
+        return cmd_list_icons(args)
     return 1
 
 

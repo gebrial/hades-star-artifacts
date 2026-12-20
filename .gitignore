@@ -2,5 +2,7 @@
 __pycache__/
 *.py[cod]
 debug_out/
+qs_icons/unknown/
+samples/
 *.egg-info/
 .pytest_cache/
