@@ -10,7 +10,7 @@
 
 const ARTIFACT_TYPE_RE =
   /\b(MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT)\s*ARTIFACT\b/i;
-const LEVEL_RE = /\bLEVEL\s*(\d{1,2})\b/i;
+const LEVEL_RE = /L[E3][VW][E3][LI1]\s*(\d{1,2})/i;
 const BOOST_RE = /(\d{2,4})\s*%/;
 
 const TYPE_ORDER = {
@@ -386,10 +386,10 @@ function buildPreprocessedOcrCanvas(srcCanvas) {
   const d = img.data;
 
   // Invert dark-mode UI to crisp dark text on white background for Tesseract
+  // Background is ~24..32; faint LEVEL text peaks at ~86..114; ARTIFACT & % text at ~138..210
   for (let i = 0; i < d.length; i += 4) {
     const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    // Stretch [35..200] -> [255..0]
-    let v = 255 - ((g - 35) * 255) / (200 - 35);
+    let v = 255 - ((g - 32) * 255) / (135 - 32);
     v = v < 0 ? 0 : v > 255 ? 255 : v;
     d[i] = d[i + 1] = d[i + 2] = v;
     d[i + 3] = 255;
@@ -461,6 +461,41 @@ function capitalize(s) {
   return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s;
 }
 
+async function readLevelFromCrop(srcCanvas, anchor, worker) {
+  const x0 = Math.max(0, Math.round(anchor.x0 - 6));
+  const y0 = Math.max(0, Math.round(anchor.y1 - Math.max(4, anchor.h * 0.25)));
+  const x1 = Math.min(srcCanvas.width, Math.round(anchor.x0 + anchor.w * 0.72));
+  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y1 + anchor.h * 1.15));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 10 || ch < 6) return 0;
+
+  const scale = 3;
+  const crop = document.createElement("canvas");
+  crop.width = cw * scale;
+  crop.height = ch * scale;
+  const cctx = crop.getContext("2d", { willReadFrequently: true });
+  cctx.imageSmoothingEnabled = true;
+  cctx.drawImage(srcCanvas, x0, y0, cw, ch, 0, 0, crop.width, crop.height);
+
+  const img = cctx.getImageData(0, 0, crop.width, crop.height);
+  const d = img.data;
+  // Strong stretch for faint LEVEL text (bg ~24, text ~85..115)
+  for (let i = 0; i < d.length; i += 4) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    let v = 255 - ((g - 30) * 255) / (98 - 30);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    d[i] = d[i + 1] = d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+  cctx.putImageData(img, 0, 0);
+
+  const res = await worker.recognize(crop);
+  const txt = (res?.data?.text || "").trim();
+  const m = LEVEL_RE.exec(txt) || /\b(\d{1,2})\b/.exec(txt);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
 export async function scanScreenshotFile(file, templates, { includeDebug = true, onProgress } = {}) {
   const bitmap = await createImageBitmap(file);
   const srcCanvas = document.createElement("canvas");
@@ -515,23 +550,31 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     const rowTop = Math.round(anchor.y0 - rowStep * 0.15);
     const rowBot = Math.round(anchor.y0 + rowStep * 0.90);
 
-    // 2. Level
+    // 2. Level (check main OCR lines first, then 3x upscaled high-contrast crop fallback)
     let level = 0;
-    const lvlCands = boxes
-      .filter(
-        (b) =>
-          !b.isWord &&
-          b.y0 >= anchor.y0 &&
-          b.y0 <= anchor.y1 + anchor.h * 2.0 &&
-          Math.abs(b.x0 - anchor.x0) <= anchor.w * 0.6
-      )
-      .sort((a, b) => a.y0 - b.y0);
-    for (const b of lvlCands) {
-      const m = LEVEL_RE.exec(b.text);
-      if (m) {
-        level = parseInt(m[1], 10);
-        break;
+    const anchorLvl = LEVEL_RE.exec(anchor.text);
+    if (anchorLvl) {
+      level = parseInt(anchorLvl[1], 10);
+    } else {
+      const lvlCands = boxes
+        .filter(
+          (b) =>
+            !b.isWord &&
+            b.y0 >= anchor.y0 &&
+            b.y0 <= anchor.y1 + anchor.h * 2.0 &&
+            Math.abs(b.x0 - anchor.x0) <= anchor.w * 0.6
+        )
+        .sort((a, b) => a.y0 - b.y0);
+      for (const b of lvlCands) {
+        const m = LEVEL_RE.exec(b.text);
+        if (m) {
+          level = parseInt(m[1], 10);
+          break;
+        }
       }
+    }
+    if (level === 0) {
+      level = await readLevelFromCrop(srcCanvas, anchor, worker);
     }
 
     // 3. Boost % (prefer word-level box so coordinates tightly hug the % pill)
