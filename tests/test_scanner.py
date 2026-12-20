@@ -1,27 +1,26 @@
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 import hs_arts
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SAMPLES_DIR = PROJECT_ROOT / "samples"
+QS_ICONS_DIR = PROJECT_ROOT / "qs_icons"
 
 
 class TestDarkNebulaScanner(unittest.TestCase):
     def test_format_discord_message(self) -> None:
         counts = Counter(
             {
-                hs_arts.ArtifactKey("Drone", 11, 360, "Dark", "Stealth"): 2,
+                hs_arts.ArtifactKey("Drone", 11, 360, "Dark", "Decoy Drone"): 2,
                 hs_arts.ArtifactKey("Weapon", 11, 258, None, None): 1,
-                hs_arts.ArtifactKey("Combat", 10, 358, "Light", "Laser"): 1,
+                hs_arts.ArtifactKey("Combat", 10, 358, "Light", "Delta Rocket"): 1,
                 hs_arts.ArtifactKey("Miner", 9, 258, None, None): 3,
             }
         )
@@ -32,92 +31,91 @@ class TestDarkNebulaScanner(unittest.TestCase):
             ign="Arrakis",
         )
         self.assertIn("**[WTS] Artifacts (7 total)** — IGN: `Arrakis`", msg)
-        self.assertIn("• **Lvl 11:** 2x Drone (+360%, Dark QS: Stealth), 1x Weapon (+258%)", msg)
-        self.assertIn("• **Lvl 10:** 1x Combat (+358%, Light QS: Laser)", msg)
+        self.assertIn("• **Lvl 11:** 2x Drone (+360%, Dark QS: Decoy Drone), 1x Weapon (+258%)", msg)
+        self.assertIn("• **Lvl 10:** 1x Combat (+358%, Light QS: Delta Rocket)", msg)
         self.assertIn("• **Lvl 9:** 3x Miner (+258%)", msg)
         self.assertIn("**[WTB]** Lvl 11 Weapon", msg)
 
-    def test_cross_polarity_badge_silhouette(self) -> None:
+    def test_research_station_all_eight_qs_badges(self) -> None:
         rs_path = SAMPLES_DIR / "23306_research_station.png"
-        gauss_path = SAMPLES_DIR / "23303_gauss_1.png"
-        if not (rs_path.exists() and gauss_path.exists()):
-            self.skipTest("Sample screenshots not present")
+        if not (rs_path.exists() and (QS_ICONS_DIR / "manifest.json").exists()):
+            self.skipTest("Sample screenshots or synced qs_icons not present")
 
+        templates = hs_arts.load_qs_icons(QS_ICONS_DIR)
         rs = hs_arts.read_image_bgr(rs_path)
-        gauss = hs_arts.read_image_bgr(gauss_path)
 
-        # Light QS badge from Research Station slot 2 vs Dark QS badge from Gauss I row 3
-        light_badge = rs[629:669, 371:411]
-        dark_badge = gauss[808:848, 538:578]
-
-        self.assertEqual(hs_arts.infer_badge_polarity(light_badge), "Light")
-        self.assertEqual(hs_arts.infer_badge_polarity(dark_badge), "Dark")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            icons_dir = Path(tmp)
-            hs_arts.write_image_bgr(icons_dir / "test_drone_tech.png", light_badge)
-            templates = hs_arts.load_qs_icons(icons_dir)
-            matched, score = hs_arts.match_qs_tech(dark_badge, "Dark", templates, threshold=0.68)
-            self.assertEqual(matched, "Test Drone Tech")
-            self.assertGreaterEqual(score, 0.75)
+        expected = [
+            # (x, y, expected_polarity, expected_tech, artifact_type)
+            (177, 629, "Dark", "Hydro Rocket", "Miner"),
+            (371, 629, "Light", "Decoy Drone", "Drone"),
+            (565, 629, "Dark", "Omega Shield", "Shield"),
+            (759, 629, "Light", "Rocket Launcher", "Weapon"),
+            (177, 986, "Dark", "Mirror Shield", "Shield"),
+            (371, 986, "Dark", "Delta Rocket", "Combat"),
+            (565, 986, "Light", "Crunch", "Miner"),
+            (759, 986, "Light", "Laser", "Weapon"),
+        ]
+        for x, y, exp_pol, exp_tech, art_type in expected:
+            patch = rs[y : y + 40, x : x + 40]
+            pol = hs_arts.infer_badge_polarity(patch)
+            self.assertEqual(pol, exp_pol, f"Wrong polarity at ({x},{y})")
+            tech, score = hs_arts.match_qs_tech(patch, pol, templates, artifact_type=art_type)
+            self.assertEqual(tech, exp_tech, f"Wrong tech at ({x},{y}), score={score:.3f}")
 
     def test_real_android_planet_screenshots(self) -> None:
         arrakis = SAMPLES_DIR / "23305_arrakis.png"
         arrakis_1 = SAMPLES_DIR / "23304_arrakis_1.png"
         gauss_1 = SAMPLES_DIR / "23303_gauss_1.png"
-        if not (arrakis.exists() and arrakis_1.exists() and gauss_1.exists()):
-            self.skipTest("Sample screenshots not present")
+        if not (arrakis.exists() and arrakis_1.exists() and gauss_1.exists() and (QS_ICONS_DIR / "manifest.json").exists()):
+            self.skipTest("Sample screenshots or synced qs_icons not present")
+
+        templates = hs_arts.load_qs_icons(QS_ICONS_DIR)
 
         with tempfile.TemporaryDirectory() as tmp:
             unknown_dir = Path(tmp) / "unknown"
             cache: list[tuple[str, np.ndarray, Path]] = []
 
             # 1a - Arrakis: 6 artifacts, none QS boosted
-            p1, d1 = hs_arts.parse_shipments_screenshot(
-                hs_arts.read_image_bgr(arrakis), [], unknown_dir=unknown_dir, unknown_cache=cache
+            _, d1 = hs_arts.parse_shipments_screenshot(
+                hs_arts.read_image_bgr(arrakis), templates, unknown_dir=unknown_dir, unknown_cache=cache
             )
-            self.assertEqual(len(d1), 6)
             self.assertEqual(
-                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity) for d in d1],
+                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity, d.artifact.qs_tech) for d in d1],
                 [
-                    ("Miner", 9, 258, None),
-                    ("Combat", 9, 258, None),
-                    ("Drone", 9, 258, None),
-                    ("Combat", 10, 358, None),
-                    ("Shield", 10, 358, None),
-                    ("Weapon", 11, 258, None),
+                    ("Miner", 9, 258, None, None),
+                    ("Combat", 9, 258, None, None),
+                    ("Drone", 9, 258, None, None),
+                    ("Combat", 10, 358, None, None),
+                    ("Shield", 10, 358, None, None),
+                    ("Weapon", 11, 258, None, None),
                 ],
             )
 
-            # 1a - Arrakis I: 3 artifacts, row 3 is Dark QS Drone 11 (+360%)
-            p2, d2 = hs_arts.parse_shipments_screenshot(
-                hs_arts.read_image_bgr(arrakis_1), [], unknown_dir=unknown_dir, unknown_cache=cache
+            # 1a - Arrakis I: 3 artifacts, row 3 is Dark QS Cerberus Drone (+360%)
+            _, d2 = hs_arts.parse_shipments_screenshot(
+                hs_arts.read_image_bgr(arrakis_1), templates, unknown_dir=unknown_dir, unknown_cache=cache
             )
-            self.assertEqual(len(d2), 3)
             self.assertEqual(
-                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity) for d in d2],
+                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity, d.artifact.qs_tech) for d in d2],
                 [
-                    ("Miner", 9, 258, None),
-                    ("Miner", 11, 258, None),
-                    ("Drone", 11, 360, "Dark"),
+                    ("Miner", 9, 258, None, None),
+                    ("Miner", 11, 258, None, None),
+                    ("Drone", 11, 360, "Dark", "Cerberus Drone"),
                 ],
             )
 
-            # 1f - Gauss I: 3 artifacts, row 3 is Dark QS Drone 11 (+360%, different QS tech)
-            p3, d3 = hs_arts.parse_shipments_screenshot(
-                hs_arts.read_image_bgr(gauss_1), [], unknown_dir=unknown_dir, unknown_cache=cache
+            # 1f - Gauss I: 3 artifacts, row 3 is Dark QS Decoy Drone (+360%)
+            _, d3 = hs_arts.parse_shipments_screenshot(
+                hs_arts.read_image_bgr(gauss_1), templates, unknown_dir=unknown_dir, unknown_cache=cache
             )
-            self.assertEqual(len(d3), 3)
             self.assertEqual(
-                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity) for d in d3],
+                [(d.artifact.artifact_type, d.artifact.level, d.artifact.boost_pct, d.artifact.qs_polarity, d.artifact.qs_tech) for d in d3],
                 [
-                    ("Drone", 9, 258, None),
-                    ("Shield", 11, 258, None),
-                    ("Drone", 11, 360, "Dark"),
+                    ("Drone", 9, 258, None, None),
+                    ("Shield", 11, 258, None, None),
+                    ("Drone", 11, 360, "Dark", "Decoy Drone"),
                 ],
             )
-            # The two Dark QS badges on Arrakis I and Gauss I are distinct techs
-            self.assertNotEqual(d2[2].artifact.qs_tech, d3[2].artifact.qs_tech)
 
 
 if __name__ == "__main__":

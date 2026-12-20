@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""
+Download Hades' Star: Dark Nebula module icons and QS metadata from userXinos/HadesSpace
+into qs_icons/ and build qs_icons/manifest.json.
+
+Re-run this script anytime a game update adds new Quantum Star modules.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+RAW_BASE = "https://raw.githubusercontent.com/userXinos/HadesSpace/master"
+
+# Map Hades' Star SlotType -> Artifact type shown on Shipments rows
+SLOT_TO_ARTIFACT_TYPE = {
+    "Mining": "Miner",
+    "Miner": "Miner",
+    "Support": "Combat",
+    "Combat": "Combat",
+    "Drone": "Drone",
+    "Shield": "Shield",
+    "Weapon": "Weapon",
+    "Trade": "Trade",
+}
+
+DISPLAY_NAME_OVERRIDES = {
+    "PlayerRocketLauncher": "Rocket Launcher",
+    "CerbDrone": "Cerberus Drone",
+    "EMP": "EMP",
+    "EMPRocket": "EMP Rocket",
+}
+
+
+def fetch_text(rel_path: str) -> str:
+    url = f"{RAW_BASE}/{rel_path}"
+    with urllib.request.urlopen(url, timeout=20) as resp:
+        return resp.read().decode("utf-8-sig")
+
+
+def fetch_bytes(rel_path: str) -> bytes:
+    url = f"{RAW_BASE}/{rel_path}"
+    with urllib.request.urlopen(url, timeout=20) as resp:
+        return resp.read()
+
+
+def split_camel(name: str) -> str:
+    if name in DISPLAY_NAME_OVERRIDES:
+        return DISPLAY_NAME_OVERRIDES[name]
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", s)
+    return s.strip()
+
+
+def main() -> int:
+    project_root = Path(__file__).resolve().parent.parent
+    icons_dir = project_root / "qs_icons"
+    icons_dir.mkdir(parents=True, exist_ok=True)
+
+    print("Fetching module tables from userXinos/HadesSpace...")
+    mods_rows = list(csv.DictReader(io.StringIO(fetch_text("parser/raw/modules.csv"))))
+    light_rows = list(csv.DictReader(io.StringIO(fetch_text("parser/raw/light_modules.csv"))))
+    dark_rows = list(csv.DictReader(io.StringIO(fetch_text("parser/raw/dark_modules.csv"))))
+
+    light_qs = {r["Name"] for r in light_rows if r.get("Name") and r.get("EnableQuantum") == "1"}
+    dark_qs = {r["Name"] for r in dark_rows if r.get("Name") and r.get("EnableQuantum") == "1"}
+
+    entries: list[dict] = []
+    seen_names: set[str] = set()
+
+    for row in mods_rows:
+        name = (row.get("Name") or "").strip()
+        if not name or name.startswith("#") or name in seen_names:
+            continue
+        icon = (row.get("Icon") or "").strip()
+        slot_type = (row.get("SlotType") or "").strip()
+        hide = (row.get("Hide") or "").strip() == "1"
+        do_not_award = (row.get("DoNotAward") or "").strip() == "1"
+
+        is_light_qs = name in light_qs
+        is_dark_qs = name in dark_qs
+        is_qs = is_light_qs or is_dark_qs
+
+        # Include all player-awardable modules + all QS-enabled modules
+        if not icon:
+            continue
+        if (hide or do_not_award) and not is_qs:
+            continue
+
+        seen_names.add(name)
+        icon_file = f"{icon}.png"
+        dest = icons_dir / icon_file
+        if not dest.exists():
+            try:
+                data = fetch_bytes(f"src/img/game/Modules/{icon_file}")
+                dest.write_bytes(data)
+            except urllib.error.HTTPError as exc:
+                print(f"  Skipping {name} ({icon_file}): HTTP {exc.code}")
+                continue
+
+        entries.append(
+            {
+                "id": name,
+                "name": split_camel(name),
+                "icon": icon_file,
+                "slot_type": slot_type,
+                "artifact_type": SLOT_TO_ARTIFACT_TYPE.get(slot_type, slot_type),
+                "light_qs": is_light_qs,
+                "dark_qs": is_dark_qs,
+            }
+        )
+
+    manifest_path = icons_dir / "manifest.json"
+    manifest_path.write_text(json.dumps({"source": "userXinos/HadesSpace", "modules": entries}, indent=2), encoding="utf-8")
+
+    qs_count = sum(1 for e in entries if e["light_qs"] or e["dark_qs"])
+    print(f"Synced {len(entries)} module icons ({qs_count} QS-enabled) to {icons_dir}")
+    print("QS-enabled modules:")
+    for e in entries:
+        if e["light_qs"] or e["dark_qs"]:
+            print(f"  - {e['name']:20s} ({e['artifact_type'] or 'Any':8s}) -> {e['icon']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

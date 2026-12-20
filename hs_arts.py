@@ -125,6 +125,8 @@ class QsIconTemplate:
     display_name: str
     path: Path
     silhouette: np.ndarray  # 32x32 float32 normalized foreground [0..1]
+    artifact_type: str | None = None
+    qs_enabled: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -152,9 +154,24 @@ def write_image_bgr(path: Path, img: np.ndarray) -> None:
 # QS Badge Polarity & Cross-Polarity Silhouette Matching
 # ---------------------------------------------------------------------------
 
+def _normalize_foreground_canvas(fg: np.ndarray) -> np.ndarray:
+    """Tight-crop foreground strokes and center-pad into a 32x32 square canvas."""
+    ys, xs = np.where(fg > 0.20)
+    if len(xs) > 0:
+        fg = fg[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    h, w = fg.shape
+    side = max(h, w, 1)
+    pad = int(round(side * 0.15))
+    canvas = np.zeros((side + 2 * pad, side + 2 * pad), dtype=np.float32)
+    y0 = pad + (side - h) // 2
+    x0 = pad + (side - w) // 2
+    canvas[y0 : y0 + h, x0 : x0 + w] = fg
+    return cv2.resize(canvas, (32, 32), interpolation=cv2.INTER_AREA)
+
+
 def badge_to_silhouette(bgr: np.ndarray, is_light: bool) -> np.ndarray:
     """
-    Convert a cropped QS badge (Light or Dark) into a polarity-invariant 32x32
+    Convert a cropped in-game QS badge (Light or Dark) into a polarity-invariant 32x32
     foreground silhouette so one template matches BOTH Light and Dark versions.
     """
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -174,7 +191,28 @@ def badge_to_silhouette(bgr: np.ndarray, is_light: bool) -> np.ndarray:
     mx = float(fg.max())
     if mx > 1e-3:
         fg = fg / mx
-    return cv2.resize(fg, (32, 32), interpolation=cv2.INTER_AREA)
+    return _normalize_foreground_canvas(fg)
+
+
+def icon_file_to_silhouette(path: Path) -> np.ndarray:
+    """Load an icon PNG (supports transparent RGBA HadesSpace icons and cropped badges)."""
+    data = np.fromfile(str(path), dtype=np.uint8)
+    img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise ValueError(f"Could not read icon: {path}")
+    if img.ndim == 3 and img.shape[2] == 4:
+        alpha = img[:, :, 3].astype(np.float32) / 255.0
+        gray = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        fg = alpha * np.maximum(gray, 0.5)
+        return _normalize_foreground_canvas(fg)
+    bgr = img if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    pol = infer_badge_polarity(bgr)
+    is_light = pol == "Light"
+    if path.stem.lower().endswith("_light"):
+        is_light = True
+    elif path.stem.lower().endswith("_dark"):
+        is_light = False
+    return badge_to_silhouette(bgr, is_light=is_light)
 
 
 def infer_badge_polarity(bgr: np.ndarray) -> str | None:
@@ -255,26 +293,48 @@ def pretty_tech_name(stem: str) -> str:
 
 
 def load_qs_icons(icons_dir: Path) -> list[QsIconTemplate]:
-    """Load named QS tech badge templates from icons_dir (excluding unknown/ subfolder)."""
+    """Load QS tech icon templates from manifest.json + any extra PNGs in icons_dir."""
     if not icons_dir.exists():
         return []
+
     templates: list[QsIconTemplate] = []
+    loaded_files: set[str] = set()
+
+    manifest_path = icons_dir / "manifest.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for entry in manifest.get("modules", []):
+            icon_file = entry.get("icon")
+            if not icon_file:
+                continue
+            path = icons_dir / icon_file
+            if not path.is_file():
+                continue
+            loaded_files.add(path.name.lower())
+            templates.append(
+                QsIconTemplate(
+                    name=entry.get("id") or path.stem,
+                    display_name=entry.get("name") or pretty_tech_name(path.stem),
+                    path=path,
+                    silhouette=icon_file_to_silhouette(path),
+                    artifact_type=entry.get("artifact_type") or None,
+                    qs_enabled=bool(entry.get("light_qs") or entry.get("dark_qs")),
+                )
+            )
+
     for path in sorted(icons_dir.iterdir()):
         if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
-        bgr = read_image_bgr(path)
-        pol = infer_badge_polarity(bgr)
-        is_light = pol == "Light"
-        if path.stem.lower().endswith("_light"):
-            is_light = True
-        elif path.stem.lower().endswith("_dark"):
-            is_light = False
+        if path.name.lower() in loaded_files:
+            continue
         templates.append(
             QsIconTemplate(
                 name=path.stem,
                 display_name=pretty_tech_name(path.stem),
                 path=path,
-                silhouette=badge_to_silhouette(bgr, is_light=is_light),
+                silhouette=icon_file_to_silhouette(path),
+                artifact_type=None,
+                qs_enabled=True,
             )
         )
     return templates
@@ -284,22 +344,32 @@ def match_qs_tech(
     badge_bgr: np.ndarray,
     polarity: str,
     templates: Sequence[QsIconTemplate],
-    threshold: float = 0.68,
+    threshold: float = 0.62,
+    artifact_type: str | None = None,
 ) -> tuple[str | None, float]:
     """Match a cropped QS badge against known tech silhouettes."""
     if not templates:
         return None, 0.0
     sil = badge_to_silhouette(badge_bgr, is_light=(polarity == "Light"))
     best_name: str | None = None
-    best_score = -1.0
+    best_raw = -1.0
+    best_rank = -1.0
     for tmpl in templates:
-        score = float(cv2.matchTemplate(sil, tmpl.silhouette, cv2.TM_CCOEFF_NORMED)[0, 0])
-        if score > best_score:
-            best_score = score
+        raw = float(cv2.matchTemplate(sil, tmpl.silhouette, cv2.TM_CCOEFF_NORMED)[0, 0])
+        # Gentle prior for QS-enabled modules and matching artifact category
+        bonus = 0.0
+        if tmpl.qs_enabled:
+            bonus += 0.04
+        if artifact_type and tmpl.artifact_type and tmpl.artifact_type.lower() == artifact_type.lower():
+            bonus += 0.04
+        rank = raw + bonus
+        if rank > best_rank:
+            best_rank = rank
+            best_raw = raw
             best_name = tmpl.display_name
-    if best_score >= threshold:
-        return best_name, best_score
-    return None, best_score
+    if best_raw >= threshold:
+        return best_name, best_raw
+    return None, best_raw
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +521,7 @@ def parse_shipments_screenshot(
                     qs_polarity,
                     qs_templates,
                     threshold=qs_threshold,
+                    artifact_type=art_type,
                 )
                 qs_score = score
                 if matched_name is not None:
@@ -957,7 +1028,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_common_scan_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--qs-icons-dir", default="qs_icons", help="Directory for named QS tech badge icons (default: qs_icons).")
-        p.add_argument("--qs-threshold", type=float, default=0.68, help="QS badge silhouette match threshold (default: 0.68).")
+        p.add_argument("--qs-threshold", type=float, default=0.62, help="QS badge silhouette match threshold (default: 0.62).")
         p.add_argument("--style", choices=["compact", "detailed"], default="compact", help="Discord message format style.")
         p.add_argument("--want", default=None, help="Optional WTB line, e.g. 'Lvl 11 Weapon (1:1)'.")
         p.add_argument("--ign", default=None, help="Optional in-game name for header.")

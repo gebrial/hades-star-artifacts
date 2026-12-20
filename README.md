@@ -38,13 +38,14 @@ Click through your planets' **Shipments** panels in Steam without saving screens
 - Type `u` + Enter to undo the last capture.
 - Type `d` + Enter when done -> copies the final Discord trade message to your clipboard.
 
-### 3. Naming QS tech icons (one-time per tech)
-Whenever the scanner sees a QS tech icon it hasn't learned yet, it saves the cropped badge to `qs_icons/unknown/unknown_N_*.png`. Name it once with:
+### 3. QS tech icons (pre-bundled from HadesSpace!)
+All 60 module icons (including all 12 Quantum Star modules) and metadata are pre-synced into `qs_icons/` from [userXinos/HadesSpace](https://userxinos.github.io/HadesSpace/). Because silhouette matching is polarity-invariant, each icon recognizes **both Light and Dark QS** versions automatically.
+
+To refresh icons after a future game update:
 ```powershell
-.\.venv\Scripts\python.exe hs_arts.py label-badge qs_icons\unknown\unknown_1_dark.png "Shield Drone" --delete-source
+.\.venv\Scripts\python.exe scripts\sync_hadesspace_icons.py
 ```
-You can also pre-populate `qs_icons/` directly from a Research Station screenshot using the interactive cropper:
+If the scanner ever encounters a brand-new QS badge not yet in `qs_icons/`, it saves the crop to `qs_icons/unknown/` so you can name it with:
 ```powershell
-.\.venv\Scripts\python.exe hs_arts.py crop-qs samples\23306_research_station.png
+.\.venv\Scripts\python.exe hs_arts.py label-badge qs_icons\unknown\unknown_1_dark.png "New Tech" --delete-source
 ```
-Because silhouette matching is polarity-invariant, cropping a **Light** badge from your Research Station automatically recognizes the **Dark** version of that same tech on Shipments (and vice versa).

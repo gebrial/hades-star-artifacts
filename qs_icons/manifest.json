@@ -1,0 +1,545 @@
+{
+  "source": "userXinos/HadesSpace",
+  "modules": [
+    {
+      "id": "TransportCapacity",
+      "name": "Transport Capacity",
+      "icon": "Mod_TransportCapacity_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "ShipmentComputer",
+      "name": "Shipment Computer",
+      "icon": "Mod_ShipmentComputer_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "RemoteRepair",
+      "name": "Remote Repair",
+      "icon": "Mod_RemoteRepair_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "MiningBoost",
+      "name": "Mining Boost",
+      "icon": "Mod_MiningBoost_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "EMP",
+      "name": "EMP",
+      "icon": "Mod_EMP_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "RepairDrone",
+      "name": "Repair Drone",
+      "icon": "Mod_RepairDrone_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "AlphaShield",
+      "name": "Alpha Shield",
+      "icon": "Mod_ShieldsWeak_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "ImpulseShield",
+      "name": "Impulse Shield",
+      "icon": "Mod_Shields_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "OmegaShield",
+      "name": "Omega Shield",
+      "icon": "Mod_ShieldsStrong_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "Teleport",
+      "name": "Teleport",
+      "icon": "Mod_Teleport_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "DamageAmplifier",
+      "name": "Damage Amplifier",
+      "icon": "Mod_DamageAmplifier_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "RedStarExtender",
+      "name": "Red Star Extender",
+      "icon": "Mod_RedStarExtender_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Battery",
+      "name": "Battery",
+      "icon": "Mod_Battery_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Laser",
+      "name": "Laser",
+      "icon": "Mod_Laser_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "Stealth",
+      "name": "Stealth",
+      "icon": "Mod_Stealth_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "HydroReplicator",
+      "name": "Hydro Replicator",
+      "icon": "Mod_HydroStorage_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "MassMining",
+      "name": "Mass Mining",
+      "icon": "Mod_MassMining_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Solitude",
+      "name": "Solitude",
+      "icon": "Mod_Unity_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Fortify",
+      "name": "Fortify",
+      "icon": "Mod_Fortify_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "DecoyDrone",
+      "name": "Decoy Drone",
+      "icon": "Mod_DecoyDrone_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "ShipmentDrone",
+      "name": "Shipment Drone",
+      "icon": "Mod_TransportAutopilot_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Destiny",
+      "name": "Destiny",
+      "icon": "Mod_Destiny_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "PassiveShield",
+      "name": "Passive Shield",
+      "icon": "Mod_PassiveShield_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "MirrorShield",
+      "name": "Mirror Shield",
+      "icon": "Mod_MirrorShield_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "HydrogenUpload",
+      "name": "Hydrogen Upload",
+      "icon": "Mod_Mining_Autopilot_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "ArtifactBoost",
+      "name": "Artifact Boost",
+      "icon": "Mod_ArtifactBoost_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "MassBattery",
+      "name": "Mass Battery",
+      "icon": "Mod_MassBattery_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "DualLaser",
+      "name": "Dual Laser",
+      "icon": "Mod_DualLaser_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Barrier",
+      "name": "Barrier",
+      "icon": "Mod_Barrier_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Barrage",
+      "name": "Barrage",
+      "icon": "Mod_Barrage_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "TradeBurst",
+      "name": "Trade Burst",
+      "icon": "Mod_TradeBurst_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "Leap",
+      "name": "Leap",
+      "icon": "Mod_Leap_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Vengeance",
+      "name": "Vengeance",
+      "icon": "Mod_Vengeance_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Crunch",
+      "name": "Crunch",
+      "icon": "Mod_Crunch_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "RocketDrone",
+      "name": "Rocket Drone",
+      "icon": "Mod_AlphaRocket_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "Enrich",
+      "name": "Enrich",
+      "icon": "Mod_Enrich_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Rush",
+      "name": "Rush",
+      "icon": "Mod_Rush_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Genesis",
+      "name": "Genesis",
+      "icon": "Mod_Genesis_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "AreaShield",
+      "name": "Area Shield",
+      "icon": "Mod_AreaShield_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "ChainRayDrone",
+      "name": "Chain Ray Drone",
+      "icon": "Mod_AlphaDrone_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Bond",
+      "name": "Bond",
+      "icon": "Mod_Bond_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "DeltaRocket",
+      "name": "Delta Rocket",
+      "icon": "Mod_DeltaRocket_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "BlastShield",
+      "name": "Blast Shield",
+      "icon": "Mod_BlastShield_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "OmegaRocket",
+      "name": "Omega Rocket",
+      "icon": "Mod_OmegaRocket_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "BlastDrone",
+      "name": "Blast Drone",
+      "icon": "Mod_Mining_Drone_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "DartLauncher",
+      "name": "Dart Launcher",
+      "icon": "Mod_DartLauncher_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "Dispatch",
+      "name": "Dispatch",
+      "icon": "Mod_Dispatch_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "HydroRocket",
+      "name": "Hydro Rocket",
+      "icon": "Mod_HydroRocket_Icon.png",
+      "slot_type": "Mining",
+      "artifact_type": "Miner",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "Suspend",
+      "name": "Suspend",
+      "icon": "Mod_TimeSlow_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "RemoteBomb",
+      "name": "Remote Bomb",
+      "icon": "Mod_RemoteBomb_Icon.png",
+      "slot_type": "Support",
+      "artifact_type": "Combat",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "RelicDrone",
+      "name": "Relic Drone",
+      "icon": "Mod_RelicDrone_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "LaserTurret",
+      "name": "Laser Turret",
+      "icon": "Mod_TurretLaser_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "PlayerRocketLauncher",
+      "name": "Rocket Launcher",
+      "icon": "Mod_BomberRocket_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": true,
+      "dark_qs": true
+    },
+    {
+      "id": "Pulse",
+      "name": "Pulse",
+      "icon": "Mod_Pulse_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "ChainRay",
+      "name": "Chain Ray",
+      "icon": "Mod_ChainRay_Icon.png",
+      "slot_type": "Weapon",
+      "artifact_type": "Weapon",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "DroneSquad",
+      "name": "Drone Squad",
+      "icon": "Mod_DroneSquad_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "DeltaDrones",
+      "name": "Delta Drones",
+      "icon": "Mod_DeltaDrone_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "CargoRocket",
+      "name": "Cargo Rocket",
+      "icon": "Mod_CargoRocket_Icon.png",
+      "slot_type": "Trade",
+      "artifact_type": "Trade",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "MotionShield",
+      "name": "Motion Shield",
+      "icon": "Mod_MotionShields_Icon.png",
+      "slot_type": "Shield",
+      "artifact_type": "Shield",
+      "light_qs": false,
+      "dark_qs": false
+    },
+    {
+      "id": "CerbDrone",
+      "name": "Cerberus Drone",
+      "icon": "Mod_CerbDrone_Icon.png",
+      "slot_type": "Drone",
+      "artifact_type": "Drone",
+      "light_qs": true,
+      "dark_qs": true
+    }
+  ]
+}
