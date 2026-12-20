@@ -12,6 +12,12 @@ const ARTIFACT_TYPE_RE =
   /\b(MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT)\s*ARTIFACT\b/i;
 const LEVEL_RE = /L[E3][VW][E3][LI1]\s*(\d{1,2})/i;
 const BOOST_RE = /(\d{2,4})\s*%/;
+const TONS_RE = /\b(\d{1,3})\s*tons?\b/i;
+const TONS_TO_LEVEL = {
+  8: 9,
+  20: 10,
+  40: 11,
+};
 
 const TYPE_ORDER = {
   Weapon: 0,
@@ -461,114 +467,191 @@ function capitalize(s) {
   return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s;
 }
 
-function findGreenBoostPill(ctx, imgW, imgH, anchor, rowTop, rowBot) {
-  const sx0 = Math.max(0, Math.min(imgW - 1, Math.round(anchor.x1 + anchor.w * 0.15)));
-  const sx1 = Math.max(sx0 + 1, Math.min(imgW, Math.round(anchor.x1 + anchor.w * 2.2)));
-  const sy0 = Math.max(0, Math.min(imgH - 1, Math.round(anchor.y0 + (rowBot - anchor.y0) * 0.35)));
-  const sy1 = Math.max(sy0 + 1, Math.min(imgH, Math.round(rowBot + anchor.h * 0.6)));
+function findGreenBoostPill(ctx, imgW, imgH, anchor, rowStep) {
+  // Anchor strictly on anchor.x0 + rowStep (immune to Tesseract line-height / right-edge jitter)
+  const sx0 = Math.max(0, Math.min(imgW - 1, Math.round(anchor.x0 + rowStep * 1.7)));
+  const sx1 = Math.max(sx0 + 1, Math.min(imgW, Math.round(anchor.x0 + rowStep * 4.2)));
+  const sy0 = Math.max(0, Math.min(imgH - 1, Math.round(anchor.y0 + rowStep * 0.28)));
+  const sy1 = Math.max(sy0 + 1, Math.min(imgH, Math.round(anchor.y0 + rowStep * 0.96)));
   const sw = sx1 - sx0;
   const sh = sy1 - sy0;
   if (sw < 20 || sh < 12) return null;
 
   const data = ctx.getImageData(sx0, sy0, sw, sh).data;
-  let minX = sw, minY = sh, maxX = -1, maxY = -1, count = 0;
+  const xs = [];
+  const ys = [];
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
       const p = (y * sw + x) * 4;
       const r = data[p], g = data[p + 1], b = data[p + 2];
-      // Teal-green boost pill background
-      if (g > r + 15 && g > 80 && g < 175 && b > r + 5) {
-        count++;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+      // Muted sage-teal boost pill background (excludes bright green Combat and cyan Shield hexagons)
+      const gr = g - r;
+      const br = b - r;
+      const gb = Math.abs(g - b);
+      if (gr >= 22 && gr <= 58 && br >= 15 && br <= 48 && gb <= 18 && g >= 85 && g <= 155) {
+        xs.push(x);
+        ys.push(y);
       }
     }
   }
-  if (count < 120 || maxX <= minX || maxY <= minY) return null;
-  const pw = maxX - minX + 1;
-  const ph = maxY - minY + 1;
-  if (pw < 35 || ph < 18 || pw / ph < 1.3 || pw / ph > 4.0) return null;
+  if (xs.length < 150) return null;
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+  const x0 = xs[Math.floor(xs.length * 0.02)];
+  const x1 = xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.98))];
+  const y0 = ys[Math.floor(ys.length * 0.02)];
+  const y1 = ys[Math.min(ys.length - 1, Math.floor(ys.length * 0.98))];
+  const pw = x1 - x0 + 1;
+  const ph = y1 - y0 + 1;
+  if (pw < 35 || ph < 18 || pw / ph < 1.3 || pw / ph > 3.5) return null;
   return {
-    x0: sx0 + minX,
-    y0: sy0 + minY,
-    x1: sx0 + maxX + 1,
-    y1: sy0 + maxY + 1,
+    x0: sx0 + x0,
+    y0: sy0 + y0,
+    x1: sx0 + x1 + 1,
+    y1: sy0 + y1 + 1,
     w: pw,
     h: ph,
   };
 }
 
 async function readBoostFromPill(srcCanvas, pill, worker) {
-  // Trim left 18% where the artifact hexagon overlaps the '+' sign, and trim 10% top/bottom border
-  const x0 = Math.max(0, Math.round(pill.x0 + pill.w * 0.16));
-  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.08));
-  const x1 = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.w * 0.04));
-  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.08));
-  const cw = x1 - x0;
-  const ch = y1 - y0;
-  if (cw < 12 || ch < 8) return 0;
+  // Helper to run mint-teal masked OCR on a slice of the pill
+  async function ocrSlice(x0, x1, y0, y1, whitelist, psm) {
+    const cw = x1 - x0;
+    const ch = y1 - y0;
+    if (cw < 10 || ch < 8) return "";
+    const scale = 3;
+    const pad = 24;
+    const crop = document.createElement("canvas");
+    crop.width = cw * scale + pad * 2;
+    crop.height = ch * scale + pad * 2;
+    const cctx = crop.getContext("2d", { willReadFrequently: true });
+    cctx.fillStyle = "#ffffff";
+    cctx.fillRect(0, 0, crop.width, crop.height);
+    cctx.imageSmoothingEnabled = true;
+    cctx.drawImage(srcCanvas, x0, y0, cw, ch, pad, pad, cw * scale, ch * scale);
 
-  const scale = 3;
-  const crop = document.createElement("canvas");
-  crop.width = cw * scale;
-  crop.height = ch * scale;
-  const cctx = crop.getContext("2d", { willReadFrequently: true });
-  cctx.imageSmoothingEnabled = true;
-  cctx.drawImage(srcCanvas, x0, y0, cw, ch, 0, 0, crop.width, crop.height);
+    const img = cctx.getImageData(pad, pad, cw * scale, ch * scale);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const isMintDigit = g > r + 20 && b > r + 8 && g >= 126 && g <= 202 && (b - g) <= 2 && (g - b) <= 28;
+      if (!isMintDigit) {
+        d[i] = d[i + 1] = d[i + 2] = 255;
+      } else {
+        let v = 255 - ((g - 126) * 255) / (166 - 126);
+        v = v < 0 ? 0 : v > 255 ? 255 : v;
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+      d[i + 3] = 255;
+    }
+    cctx.putImageData(img, pad, pad);
 
-  const img = cctx.getImageData(0, 0, crop.width, crop.height);
-  const d = img.data;
-  // Pill background gray is ~100; white digits are ~150..240 -> stretch [112..162] to [255..0]
-  for (let i = 0; i < d.length; i += 4) {
-    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    let v = 255 - ((g - 112) * 255) / (162 - 112);
-    v = v < 0 ? 0 : v > 255 ? 255 : v;
-    d[i] = d[i + 1] = d[i + 2] = v;
-    d[i + 3] = 255;
+    await worker.setParameters({
+      tessedit_pageseg_mode: psm,
+      tessedit_char_whitelist: whitelist,
+    });
+    const res = await worker.recognize(crop);
+    return (res?.data?.text || "").replace(/\s+/g, "");
   }
-  cctx.putImageData(img, 0, 0);
 
-  const res = await worker.recognize(crop);
-  const txt = (res?.data?.text || "").trim();
-  const m = BOOST_RE.exec(txt) || /(\d{2,4})/.exec(txt);
-  return m ? parseInt(m[1], 10) : 0;
+  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.14));
+  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.10));
+  const x0 = Math.max(0, Math.round(pill.x1 - pill.h * 1.54));
+
+  // Pass 1: digits + '%' together (anchored by '%', prevents dropping the trailing digit)
+  const x1Full = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.h * 0.18));
+  const fullTxt = await ocrSlice(x0, x1Full, y0, y1, "0123456789%", "7");
+  let m = /(\d{3,4})%/.exec(fullTxt);
+
+  // Pass 2: digits-only slice (excluding '%') if '%' wasn't read cleanly
+  if (!m) {
+    const x1Digits = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.h * 0.62));
+    const digTxt = (await ocrSlice(x0, x1Digits, y0, y1, "0123456789", "7")).replace(/\D+/g, "");
+    m = /(\d{2,4})/.exec(digTxt);
+  }
+
+  await worker.setParameters({
+    tessedit_pageseg_mode: "3",
+    tessedit_char_whitelist: "",
+  });
+
+  if (!m) return 0;
+  let val = parseInt(m[1], 10);
+  if (val >= 1000 && String(val).startsWith("1")) {
+    val = parseInt(String(val).slice(1), 10);
+  }
+  return val;
 }
 
-async function readLevelFromCrop(srcCanvas, anchor, worker) {
-  const x0 = Math.max(0, Math.round(anchor.x0 - 6));
-  const y0 = Math.max(0, Math.round(anchor.y1 - Math.max(4, anchor.h * 0.25)));
-  const x1 = Math.min(srcCanvas.width, Math.round(anchor.x0 + anchor.w * 0.72));
-  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y1 + anchor.h * 1.15));
+async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
+  // Crop the full 'LEVEL N' line right under '<TYPE> ARTIFACT'
+  const x0 = Math.max(0, Math.round(anchor.x0 - 4));
+  const y0 = Math.max(0, Math.round(anchor.y0 + rowStep * 0.15));
+  const x1 = Math.min(srcCanvas.width, Math.round(anchor.x0 + rowStep * 0.85));
+  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y0 + rowStep * 0.37));
   const cw = x1 - x0;
   const ch = y1 - y0;
   if (cw < 10 || ch < 6) return 0;
 
-  const scale = 3;
+  const scale = 2.5;
+  const pad = 20;
   const crop = document.createElement("canvas");
-  crop.width = cw * scale;
-  crop.height = ch * scale;
+  crop.width = Math.round(cw * scale) + pad * 2;
+  crop.height = Math.round(ch * scale) + pad * 2;
   const cctx = crop.getContext("2d", { willReadFrequently: true });
+  cctx.fillStyle = "#ffffff";
+  cctx.fillRect(0, 0, crop.width, crop.height);
   cctx.imageSmoothingEnabled = true;
-  cctx.drawImage(srcCanvas, x0, y0, cw, ch, 0, 0, crop.width, crop.height);
+  const sw = Math.round(cw * scale);
+  const sh = Math.round(ch * scale);
+  cctx.drawImage(srcCanvas, x0, y0, cw, ch, pad, pad, sw, sh);
 
-  const img = cctx.getImageData(0, 0, crop.width, crop.height);
+  const img = cctx.getImageData(pad, pad, sw, sh);
   const d = img.data;
-  // Strong stretch for faint LEVEL text (bg ~24, text ~85..115)
-  for (let i = 0; i < d.length; i += 4) {
-    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    let v = 255 - ((g - 30) * 255) / (98 - 30);
-    v = v < 0 ? 0 : v > 255 ? 255 : v;
-    d[i] = d[i + 1] = d[i + 2] = v;
-    d[i + 3] = 255;
+  const grays = new Float32Array(sw * sh);
+  for (let i = 0, p = 0; i < grays.length; i++, p += 4) {
+    grays[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
   }
-  cctx.putImageData(img, 0, 0);
+  const lo = Math.max(26, percentile(grays, 35) + 6);
+  const hi = Math.max(lo + 25, percentile(grays, 98));
+  for (let i = 0, p = 0; i < grays.length; i++, p += 4) {
+    let v = 255 - ((grays[i] - lo) * 255) / (hi - lo);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    d[p] = d[p + 1] = d[p + 2] = v;
+    d[p + 3] = 255;
+  }
+  cctx.putImageData(img, pad, pad);
 
+  await worker.setParameters({
+    tessedit_pageseg_mode: "7",
+    tessedit_char_whitelist: "LEVELI0123456789 ",
+  });
   const res = await worker.recognize(crop);
-  const txt = (res?.data?.text || "").trim();
-  const m = LEVEL_RE.exec(txt) || /\b(\d{1,2})\b/.exec(txt);
-  return m ? parseInt(m[1], 10) : 0;
+  await worker.setParameters({
+    tessedit_pageseg_mode: "3",
+    tessedit_char_whitelist: "",
+  });
+  const txt = (res?.data?.text || "").trim().toUpperCase();
+  // Match 'LEVEL <num>' allowing Tesseract to misread '1' as 'I'/'L' or '0' as 'O' after LEVEL
+  const afterLevel = /L[E3][VW][E3][LI1]\s*([0-9ILO]{1,2})/i.exec(txt);
+  if (afterLevel) {
+    const fixed = afterLevel[1].replace(/[IL]/g, "1").replace(/O/g, "0");
+    const lvl = parseInt(fixed, 10);
+    if (lvl >= 1 && lvl <= 12) return lvl;
+  }
+  const numOnly = /\b(\d{1,2})\b/.exec(txt);
+  if (numOnly) {
+    const lvl = parseInt(numOnly[1], 10);
+    if (lvl >= 1 && lvl <= 12) return lvl;
+  }
+  // Fallback: strip 'LEVEL' prefix and map remaining I/L/O
+  const tail = txt.replace(/^.*?L[E3][VW][E3][LI1]\s*/, "").replace(/[^0-9ILO]/g, "");
+  if (tail) {
+    const lvl = parseInt(tail.replace(/[IL]/g, "1").replace(/O/g, "0"), 10);
+    if (lvl >= 1 && lvl <= 12) return lvl;
+  }
+  return 0;
 }
 
 export async function scanScreenshotFile(file, templates, { includeDebug = true, onProgress } = {}) {
@@ -649,12 +732,30 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
       }
     }
     if (level === 0) {
-      level = await readLevelFromCrop(srcCanvas, anchor, worker);
+      level = await readLevelFromCrop(srcCanvas, anchor, rowStep, worker);
+    }
+    // Fallback: use the large, bright '<N> tons' line on the same row if LEVEL OCR still missed
+    if (level === 0) {
+      const tonsCands = boxes.filter(
+        (b) =>
+          !b.isWord &&
+          b.y0 >= anchor.y0 &&
+          b.cy <= rowBot &&
+          Math.abs(b.x0 - anchor.x0) <= rowStep * 0.6 &&
+          TONS_RE.test(b.text)
+      );
+      if (tonsCands.length) {
+        const tm = TONS_RE.exec(tonsCands[0].text);
+        if (tm) {
+          const tons = parseInt(tm[1], 10);
+          if (TONS_TO_LEVEL[tons]) level = TONS_TO_LEVEL[tons];
+        }
+      }
     }
 
     // 3. Boost %: locate the teal-green pill directly by color, then read digits via high-contrast crop
     let boostPct = 0;
-    const pillBox = findGreenBoostPill(ctx, srcCanvas.width, srcCanvas.height, anchor, rowTop, rowBot);
+    const pillBox = findGreenBoostPill(ctx, srcCanvas.width, srcCanvas.height, anchor, rowStep);
     let boostBox = pillBox;
 
     if (pillBox) {
