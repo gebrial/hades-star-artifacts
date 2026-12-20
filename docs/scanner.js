@@ -461,6 +461,81 @@ function capitalize(s) {
   return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s;
 }
 
+function findGreenBoostPill(ctx, imgW, imgH, anchor, rowTop, rowBot) {
+  const sx0 = Math.max(0, Math.min(imgW - 1, Math.round(anchor.x1 + anchor.w * 0.15)));
+  const sx1 = Math.max(sx0 + 1, Math.min(imgW, Math.round(anchor.x1 + anchor.w * 2.2)));
+  const sy0 = Math.max(0, Math.min(imgH - 1, Math.round(anchor.y0 + (rowBot - anchor.y0) * 0.35)));
+  const sy1 = Math.max(sy0 + 1, Math.min(imgH, Math.round(rowBot + anchor.h * 0.6)));
+  const sw = sx1 - sx0;
+  const sh = sy1 - sy0;
+  if (sw < 20 || sh < 12) return null;
+
+  const data = ctx.getImageData(sx0, sy0, sw, sh).data;
+  let minX = sw, minY = sh, maxX = -1, maxY = -1, count = 0;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = (y * sw + x) * 4;
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      // Teal-green boost pill background
+      if (g > r + 15 && g > 80 && g < 175 && b > r + 5) {
+        count++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (count < 120 || maxX <= minX || maxY <= minY) return null;
+  const pw = maxX - minX + 1;
+  const ph = maxY - minY + 1;
+  if (pw < 35 || ph < 18 || pw / ph < 1.3 || pw / ph > 4.0) return null;
+  return {
+    x0: sx0 + minX,
+    y0: sy0 + minY,
+    x1: sx0 + maxX + 1,
+    y1: sy0 + maxY + 1,
+    w: pw,
+    h: ph,
+  };
+}
+
+async function readBoostFromPill(srcCanvas, pill, worker) {
+  // Trim left 18% where the artifact hexagon overlaps the '+' sign, and trim 10% top/bottom border
+  const x0 = Math.max(0, Math.round(pill.x0 + pill.w * 0.16));
+  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.08));
+  const x1 = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.w * 0.04));
+  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.08));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 12 || ch < 8) return 0;
+
+  const scale = 3;
+  const crop = document.createElement("canvas");
+  crop.width = cw * scale;
+  crop.height = ch * scale;
+  const cctx = crop.getContext("2d", { willReadFrequently: true });
+  cctx.imageSmoothingEnabled = true;
+  cctx.drawImage(srcCanvas, x0, y0, cw, ch, 0, 0, crop.width, crop.height);
+
+  const img = cctx.getImageData(0, 0, crop.width, crop.height);
+  const d = img.data;
+  // Pill background gray is ~100; white digits are ~150..240 -> stretch [112..162] to [255..0]
+  for (let i = 0; i < d.length; i += 4) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    let v = 255 - ((g - 112) * 255) / (162 - 112);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    d[i] = d[i + 1] = d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+  cctx.putImageData(img, 0, 0);
+
+  const res = await worker.recognize(crop);
+  const txt = (res?.data?.text || "").trim();
+  const m = BOOST_RE.exec(txt) || /(\d{2,4})/.exec(txt);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
 async function readLevelFromCrop(srcCanvas, anchor, worker) {
   const x0 = Math.max(0, Math.round(anchor.x0 - 6));
   const y0 = Math.max(0, Math.round(anchor.y1 - Math.max(4, anchor.h * 0.25)));
@@ -577,35 +652,56 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
       level = await readLevelFromCrop(srcCanvas, anchor, worker);
     }
 
-    // 3. Boost % (prefer word-level box so coordinates tightly hug the % pill)
+    // 3. Boost %: locate the teal-green pill directly by color, then read digits via high-contrast crop
     let boostPct = 0;
-    let boostBox = null;
-    const boostCands = boxes.filter(
-      (b) =>
-        b.x0 > anchor.x1 * 0.95 &&
-        b.cy >= rowTop &&
-        b.cy <= rowBot &&
-        BOOST_RE.test(b.text)
-    );
-    if (boostCands.length) {
-      const targetY = anchor.y0 + rowStep * 0.65;
-      boostCands.sort((a, b) => {
-        // Prefer word-level tight box if both match
-        if (Boolean(a.isWord) !== Boolean(b.isWord)) return a.isWord ? -1 : 1;
-        return Math.abs(a.cy - targetY) - Math.abs(b.cy - targetY);
-      });
-      boostBox = boostCands[0];
-      const m = BOOST_RE.exec(boostBox.text);
-      if (m) boostPct = parseInt(m[1], 10);
+    const pillBox = findGreenBoostPill(ctx, srcCanvas.width, srcCanvas.height, anchor, rowTop, rowBot);
+    let boostBox = pillBox;
+
+    if (pillBox) {
+      boostPct = await readBoostFromPill(srcCanvas, pillBox, worker);
     }
 
-    // 4. QS Badge detection & silhouette match
+    if (boostPct === 0) {
+      const boostCands = boxes.filter(
+        (b) =>
+          b.x0 > anchor.x1 * 0.95 &&
+          b.cy >= rowTop &&
+          b.cy <= rowBot &&
+          BOOST_RE.test(b.text)
+      );
+      if (boostCands.length) {
+        const targetY = anchor.y0 + rowStep * 0.65;
+        boostCands.sort((a, b) => {
+          if (Boolean(a.isWord) !== Boolean(b.isWord)) return a.isWord ? -1 : 1;
+          return Math.abs(a.cy - targetY) - Math.abs(b.cy - targetY);
+        });
+        boostBox = boostBox || boostCands[0];
+        const m = BOOST_RE.exec(boostCands[0].text);
+        if (m) boostPct = parseInt(m[1], 10);
+      }
+    }
+
+    // 4. QS Badge detection & silhouette match (anchored on green pill box)
     let qsPolarity = null;
     let qsTech = null;
     let qsScore = null;
     let qsBadgeBbox = null;
 
-    if (boostBox) {
+    if (pillBox) {
+      const sx0 = pillBox.x1 - pillBox.w * 0.48;
+      const sx1 = pillBox.x1 + pillBox.w * 0.08;
+      const sy0 = pillBox.y0 - pillBox.h * 1.12;
+      const sy1 = pillBox.y0 - pillBox.h * 0.04;
+
+      const found = tightenBadgeBox(ctx, srcCanvas.width, srcCanvas.height, sx0, sy0, sx1, sy1);
+      if (found) {
+        qsBadgeBbox = found.bbox;
+        qsPolarity = found.polarity;
+        const match = matchQsTech(found.gray, found.w, found.h, qsPolarity, templates, artType);
+        qsScore = Number(match.score.toFixed(3));
+        qsTech = match.name || "Unknown";
+      }
+    } else if (boostBox) {
       const ph = Math.max(20, boostBox.h);
       const sx0 = boostBox.x1 - ph * 1.25;
       const sx1 = boostBox.x1 + ph * 0.45;
