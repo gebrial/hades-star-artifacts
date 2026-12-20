@@ -300,40 +300,24 @@ function loadImage(url) {
 export function loadQsTemplates(basePath = "qs_icons") {
   if (qsTemplatesPromise) return qsTemplatesPromise;
   qsTemplatesPromise = (async () => {
-    const resp = await fetch(`${basePath}/manifest.json`);
-    if (!resp.ok) throw new Error(`Failed to load ${basePath}/manifest.json`);
-    const manifest = await resp.json();
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-
+    const resp = await fetch(`${basePath}/silhouettes.json?v=7`);
+    if (!resp.ok) throw new Error(`Failed to load ${basePath}/silhouettes.json (${resp.status})`);
+    const data = await resp.json();
     const templates = [];
-    await Promise.all(
-      (manifest.modules || []).map(async (entry) => {
-        try {
-          const img = await loadImage(`${basePath}/${entry.icon}`);
-          canvas.width = img.naturalWidth;
-          canvas.height = img.naturalHeight;
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0);
-          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-          const fg = new Float32Array(canvas.width * canvas.height);
-          for (let i = 0, p = 0; i < fg.length; i++, p += 4) {
-            const alpha = data[p + 3] / 255;
-            const luma = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) / 255;
-            fg[i] = alpha * Math.max(luma, 0.5);
-          }
-          templates.push({
-            id: entry.id,
-            name: entry.name,
-            artifactType: entry.artifact_type || null,
-            qsEnabled: Boolean(entry.light_qs || entry.dark_qs),
-            silhouette: normalizeForegroundCanvas(fg, canvas.width, canvas.height),
-          });
-        } catch (err) {
-          console.warn("Skipping icon", entry.icon, err);
-        }
-      })
-    );
+    for (const entry of data.modules || []) {
+      const bin = atob(entry.sil_b64);
+      const sil = new Float32Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        sil[i] = bin.charCodeAt(i) / 255;
+      }
+      templates.push({
+        id: entry.id,
+        name: entry.name,
+        artifactType: entry.artifact_type || null,
+        qsEnabled: Boolean(entry.light_qs || entry.dark_qs),
+        silhouette: sil,
+      });
+    }
     return templates;
   })();
   return qsTemplatesPromise;

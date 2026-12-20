@@ -120,15 +120,37 @@ def main() -> int:
     manifest_text = json.dumps({"source": "userXinos/HadesSpace", "modules": entries}, indent=2)
     manifest_path.write_text(manifest_text, encoding="utf-8")
 
-    # Mirror icons + manifest into docs/qs_icons/ for the static GitHub Pages site
+    # Mirror icons + manifest + precomputed 32x32 silhouettes into docs/qs_icons/ for GitHub Pages
     docs_icons_dir = project_root / "docs" / "qs_icons"
     if (project_root / "docs").exists():
+        import base64
+        import sys
+        sys.path.insert(0, str(project_root))
+        import hs_arts
+
         docs_icons_dir.mkdir(parents=True, exist_ok=True)
         (docs_icons_dir / "manifest.json").write_text(manifest_text, encoding="utf-8")
+        sil_entries = []
         for e in entries:
             src_png = icons_dir / e["icon"]
             if src_png.is_file():
                 (docs_icons_dir / e["icon"]).write_bytes(src_png.read_bytes())
+                sil = hs_arts.icon_file_to_silhouette(src_png)  # 32x32 float32 [0..1]
+                u8 = (sil.clip(0.0, 1.0) * 255.0).round().astype("uint8").tobytes()
+                sil_entries.append(
+                    {
+                        "id": e["id"],
+                        "name": e["name"],
+                        "artifact_type": e["artifact_type"],
+                        "light_qs": e["light_qs"],
+                        "dark_qs": e["dark_qs"],
+                        "sil_b64": base64.b64encode(u8).decode("ascii"),
+                    }
+                )
+        (docs_icons_dir / "silhouettes.json").write_text(
+            json.dumps({"source": "userXinos/HadesSpace", "size": 32, "modules": sil_entries}),
+            encoding="utf-8",
+        )
 
     qs_count = sum(1 for e in entries if e["light_qs"] or e["dark_qs"])
     print(f"Synced {len(entries)} module icons ({qs_count} QS-enabled) to {icons_dir}")
