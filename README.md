@@ -25,8 +25,10 @@ If you want the faster **RapidOCR** backend (and access from your phone over hom
 
 ```powershell
 .\.venv\Scripts\python.exe web_app.py
+# Or to also allow access from your phone over Wi-Fi / Tailscale:
+.\.venv\Scripts\python.exe web_app.py --host 0.0.0.0
 ```
-Open `http://localhost:8000` on your PC, or the printed `http://<LAN-IP>:8000` URL on your phone.
+Open `http://localhost:8000` on your PC (or the printed `http://<LAN-IP>:8000` URL on your phone when using `--host 0.0.0.0`).
 
 ## Setup (CLI / Local Server)
 

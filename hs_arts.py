@@ -566,6 +566,28 @@ def read_storage_card_level(img_bgr: np.ndarray, pill_x0: float, pill_y1: float,
     return 0
 
 
+def read_storage_card_boost_from_pill(img_bgr: np.ndarray, px0: int, py0: int, px1: int, py1: int) -> int:
+    """Cropped RapidOCR fallback for reading '+ NNN%' inside a Storage Station pill."""
+    img_h, img_w = img_bgr.shape[:2]
+    pw, ph = px1 - px0, py1 - py0
+    x0 = max(0, int(round(px0 + pw * 0.06)))
+    x1 = min(img_w, int(round(px1 - pw * 0.04)))
+    y0 = max(0, int(round(py0 + ph * 0.14)))
+    y1 = min(img_h, int(round(py1 - ph * 0.14)))
+    if x1 - x0 < 12 or y1 - y0 < 8:
+        return 0
+    patch = img_bgr[y0:y1, x0:x1]
+    scaled = cv2.resize(patch, (patch.shape[1] * 2, patch.shape[0] * 2), interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(scaled, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=(35, 35, 35))
+    ocr = get_ocr_engine()
+    res, _ = ocr(padded, use_cls=False)
+    for _, txt, _ in (res or []):
+        m = BOOST_PATTERN.search(str(txt)) or re.search(r"(\d{2,4})", str(txt))
+        if m:
+            return int(m.group(1))
+    return 0
+
+
 def parse_storage_station(
     img_bgr: np.ndarray,
     boxes: Sequence[OcrBox],
@@ -577,13 +599,19 @@ def parse_storage_station(
 ) -> tuple[str | None, list[DetectedArtifact]]:
     """Parse Artifact Storage Station card grid screenshots."""
     img_h, img_w = img_bgr.shape[:2]
-    # Use visual mint-bordered pill detection first (immune to missed '%' OCR), fall back to OCR pills
-    geom_pills = find_storage_boost_pills(img_bgr)
-    if geom_pills:
-        pill_rects = geom_pills
-    else:
-        ocr_pills = sorted((b for b in boxes if BOOST_PATTERN.search(b.text)), key=lambda b: (round(b.y0 / 40), b.x0))
-        pill_rects = [(b.x0, b.y0, b.x1, b.y1) for b in ocr_pills]
+    # Merge visual mint-bordered pills with any non-overlapping OCR '%' pills
+    pill_rects: list[tuple[int, int, int, int]] = list(find_storage_boost_pills(img_bgr))
+    for b in boxes:
+        if not BOOST_PATTERN.search(b.text):
+            continue
+        overlaps = any(
+            abs((px0 + px1) / 2.0 - b.cx) < max((px1 - px0) * 0.6, 35)
+            and abs((py0 + py1) / 2.0 - b.cy) < max((py1 - py0) * 0.8, 25)
+            for px0, py0, px1, py1 in pill_rects
+        )
+        if not overlaps:
+            pill_rects.append((b.x0, b.y0, b.x1, b.y1))
+    pill_rects.sort(key=lambda p: (round(p[1] / 40), p[0]))
 
     results: list[DetectedArtifact] = []
     if unknown_cache is None:
@@ -593,7 +621,7 @@ def parse_storage_station(
         pw = max(float(px1 - px0), float(py1 - py0) * 2.0)
         pill_cx = (px0 + px1) / 2.0
 
-        # Read boost % from matching OCR box overlapping this pill
+        # Read boost % from matching OCR box overlapping this pill, with cropped OCR fallback
         boost_pct = 0
         for ob in boxes:
             if px0 - 15 <= ob.cx <= px1 + 15 and py0 - 10 <= ob.cy <= py1 + 10:
@@ -601,6 +629,8 @@ def parse_storage_station(
                 if m:
                     boost_pct = int(m.group(1))
                     break
+        if boost_pct == 0:
+            boost_pct = read_storage_card_boost_from_pill(img_bgr, px0, py0, px1, py1)
 
         hx0 = max(0, int(round(pill_cx - pw * 0.50)))
         hx1 = min(img_w, int(round(pill_cx + pw * 0.50)))
@@ -820,12 +850,19 @@ def parse_shipments_screenshot(
                         qs_tech = reused_label
                         unknown_path_str = str(reused_path)
                     else:
-                        idx = len(unknown_cache) + 1
                         u_dir = unknown_dir or (Path("qs_icons") / "unknown")
+                        used_ids = {
+                            int(m.group(1))
+                            for lbl, _, _ in unknown_cache
+                            if (m := re.search(r"#(\d+)$", lbl))
+                        }
+                        if u_dir.exists():
+                            for p in u_dir.glob("unknown_*_*.png"):
+                                m = re.match(r"unknown_(\d+)_", p.name)
+                                if m:
+                                    used_ids.add(int(m.group(1)))
+                        idx = (max(used_ids) + 1) if used_ids else 1
                         u_file = u_dir / f"unknown_{idx}_{qs_polarity.lower()}.png"
-                        while u_file.exists():
-                            idx += 1
-                            u_file = u_dir / f"unknown_{idx}_{qs_polarity.lower()}.png"
                         u_label = f"Unknown #{idx}"
                         if unknown_dir is not None:
                             write_image_bgr(u_file, badge_patch)

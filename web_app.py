@@ -12,7 +12,9 @@ Or with custom port:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
+import io
 import os
 import socket
 from collections import Counter
@@ -24,6 +26,7 @@ import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
+from PIL import Image
 
 import hs_arts
 
@@ -34,6 +37,10 @@ QS_ICONS_DIR = PROJECT_ROOT / "qs_icons"
 MAX_FILES = 25
 MAX_FILE_BYTES = 15 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
+MAX_CONCURRENT_SCANS = 2
+
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+_SCAN_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
 
 app = FastAPI(title="Hades' Star Artifact Scanner")
 
@@ -88,9 +95,23 @@ def _scan_single_bytes(
     unknown_cache: list[tuple[str, np.ndarray, Path]],
     include_debug: bool,
 ) -> tuple[dict, Counter[hs_arts.ArtifactKey]]:
-    arr = np.frombuffer(raw, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if img is None:
+    # Validate image dimensions from headers BEFORE cv2.imdecode allocates pixel buffers
+    try:
+        with Image.open(io.BytesIO(raw)) as pil_im:
+            w, h = pil_im.size
+    except Image.DecompressionBombError:
+        return (
+            {
+                "filename": filename,
+                "error": "Image dimensions exceed maximum supported limit.",
+                "planet": None,
+                "count": 0,
+                "artifacts": [],
+                "debug_image": None,
+            },
+            Counter(),
+        )
+    except Exception:
         return (
             {
                 "filename": filename,
@@ -102,11 +123,26 @@ def _scan_single_bytes(
             },
             Counter(),
         )
-    if img.shape[0] * img.shape[1] > MAX_IMAGE_PIXELS:
+    if w * h > MAX_IMAGE_PIXELS:
         return (
             {
                 "filename": filename,
                 "error": "Image dimensions exceed maximum supported limit.",
+                "planet": None,
+                "count": 0,
+                "artifacts": [],
+                "debug_image": None,
+            },
+            Counter(),
+        )
+
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        return (
+            {
+                "filename": filename,
+                "error": "Could not decode image file.",
                 "planet": None,
                 "count": 0,
                 "artifacts": [],
@@ -180,14 +216,15 @@ async def api_scan(
             )
             continue
 
-        report, file_counts = await run_in_threadpool(
-            _scan_single_bytes,
-            upload.filename or "image",
-            raw,
-            qs_templates,
-            unknown_cache,
-            include_debug,
-        )
+        async with _SCAN_SEMAPHORE:
+            report, file_counts = await run_in_threadpool(
+                _scan_single_bytes,
+                upload.filename or "image",
+                raw,
+                qs_templates,
+                unknown_cache,
+                include_debug,
+            )
         total_counts.update(file_counts)
         file_reports.append(report)
 
@@ -241,11 +278,14 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")), help="Port (default: 8000).")
     args = parser.parse_args()
 
-    lan_ip = get_lan_ip()
     print("\n=== Hades' Star Artifact Scanner Web UI ===")
     print(f"  On this PC:      http://localhost:{args.port}")
-    if lan_ip:
-        print(f"  On your phone:   http://{lan_ip}:{args.port}  (same Wi-Fi)")
+    if args.host == "0.0.0.0":
+        lan_ip = get_lan_ip()
+        if lan_ip:
+            print(f"  On your phone:   http://{lan_ip}:{args.port}  (same Wi-Fi / Tailscale)")
+    else:
+        print("  (Bound to loopback only; pass --host 0.0.0.0 for phone/LAN access.)")
     print("  Press Ctrl+C to stop.\n")
 
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
