@@ -98,12 +98,15 @@ def main() -> int:
         icon_file = f"{icon}.png"
         expected_icons.add(icon_file)
         dest = icons_dir / icon_file
+        tmp_dest = icons_dir / f".{icon_file}.tmp"
         try:
             data = fetch_bytes(f"src/img/game/Modules/{icon_file}")
-            dest.write_bytes(data)
+            tmp_dest.write_bytes(data)
+            tmp_dest.replace(dest)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            if dest.is_file():
-                print(f"  Download failed for {name} ({icon_file}): {exc} — keeping cached copy.")
+            tmp_dest.unlink(missing_ok=True)
+            if dest.is_file() and dest.stat().st_size > 0:
+                print(f"  Download/write failed for {name} ({icon_file}): {exc} — keeping cached copy.")
             else:
                 print(f"  Skipping {name} ({icon_file}): {exc}")
                 continue

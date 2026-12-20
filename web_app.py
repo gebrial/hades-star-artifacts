@@ -280,12 +280,15 @@ def main() -> int:
 
     print("\n=== Hades' Star Artifact Scanner Web UI ===")
     print(f"  On this PC:      http://localhost:{args.port}")
-    if args.host == "0.0.0.0":
+    if args.host in {"0.0.0.0", "::"}:
         lan_ip = get_lan_ip()
         if lan_ip:
             print(f"  On your phone:   http://{lan_ip}:{args.port}  (same Wi-Fi / Tailscale)")
-    else:
+    elif args.host in {"127.0.0.1", "localhost", "::1"}:
         print("  (Bound to loopback only; pass --host 0.0.0.0 for phone/LAN access.)")
+    else:
+        host_fmt = f"[{args.host}]" if ":" in args.host else args.host
+        print(f"  Bound address:   http://{host_fmt}:{args.port}")
     print("  Press Ctrl+C to stop.\n")
 
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
