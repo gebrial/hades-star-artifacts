@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const BASE_URL = process.argv[2] || "http://127.0.0.1:8080/";
+const BASE_URL = process.argv[2] || "http://localhost:8080/";
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
 const SAMPLES = [
   path.join(PROJECT_ROOT, "samples", "23305_arrakis.png"),
@@ -98,12 +98,38 @@ async function run() {
     await send("DOM.enable");
     await send("Runtime.enable");
 
-    // Wait for QS icons to finish loading
+    // Wait for page navigation and QS icons to finish loading
     for (let i = 0; i < 40; i++) {
       const st = await evalJs(`document.getElementById("status")?.textContent || ""`);
       if (st.includes("Ready")) break;
       await sleep(250);
     }
+
+    // Verify PWA manifest, icons, and active Service Worker registration
+    const pwaCheck = await evalJs(`
+      (async () => {
+        const mResp = await fetch("./manifest.webmanifest");
+        if (!mResp.ok) throw new Error("manifest HTTP " + mResp.status);
+        const manifest = await mResp.json();
+        if (!manifest.share_target || !manifest.icons || manifest.icons.length < 2) {
+          throw new Error("manifest missing share_target or icons");
+        }
+        for (const ic of manifest.icons) {
+          const r = await fetch(ic.src);
+          if (!r.ok) throw new Error("icon HTTP " + r.status + " for " + ic.src);
+        }
+        const reg = await navigator.serviceWorker.ready;
+        return {
+          name: manifest.short_name,
+          shareAction: manifest.share_target.action,
+          swActive: Boolean(reg && reg.active),
+        };
+      })()
+    `);
+    if (!pwaCheck || !pwaCheck.swActive) {
+      throw new Error("PWA Service Worker failed to activate: " + JSON.stringify(pwaCheck));
+    }
+    console.log("PWA CHECK OK:", JSON.stringify(pwaCheck));
 
     // Attach the 3 real Android screenshots to #fileInput
     const { root } = await send("DOM.getDocument", { depth: -1 });

@@ -6,7 +6,11 @@
   <title>Hades' Star: Dark Nebula Artifact Scanner — Screenshot to Discord Trade List</title>
   <meta name="description" content="Free browser-based artifact scanner for Hades' Star: Dark Nebula. Upload planet Shipments or Artifact Storage Station screenshots (Android or Steam) to count artifact levels, boost percentages, and Light/Dark Quantum Star (QS) techs and copy a formatted Discord trade post." />
   <meta name="theme-color" content="#0b1019" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <link rel="canonical" href="https://www.gebrial.ca/hades-star-artifacts/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Hades' Star Artifact Scanner" />
@@ -198,6 +202,23 @@
       margin-top: 8px; max-width: 100%; max-height: 540px;
       border-radius: 8px; border: 1px solid var(--border);
     }
+    .header-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn-install {
+      background: rgba(77, 208, 225, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(77, 208, 225, 0.4);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-install:hover { background: rgba(77, 208, 225, 0.24); }
     .hidden { display: none; }
     footer.info-footer {
       margin-top: 28px;
@@ -221,7 +242,10 @@
         <h1>Hades' Star Artifact Scanner</h1>
         <div class="subtitle">Upload Android or Steam Shipments screenshots → copy a clean Discord trade post</div>
       </div>
-      <span class="badge-local">100% in-browser • No uploads leave your device</span>
+      <div class="header-badges">
+        <button id="installBtn" class="btn-install hidden" type="button">Install App</button>
+        <span class="badge-local">100% in-browser • No uploads leave your device</span>
+      </div>
     </header>
 
     <section class="card">
@@ -324,6 +348,65 @@
     const noteEl = document.getElementById("note");
     const includeDebugEl = document.getElementById("includeDebug");
     const includeCreditEl = document.getElementById("includeCredit");
+    const installBtn = document.getElementById("installBtn");
+
+    // Register PWA Service Worker & handle Install App prompt
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch((err) => {
+        console.warn("SW registration failed:", err);
+      });
+    }
+
+    let deferredInstallPrompt = null;
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      installBtn.classList.remove("hidden");
+    });
+    installBtn.addEventListener("click", async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      try {
+        await deferredInstallPrompt.userChoice;
+      } catch {}
+      deferredInstallPrompt = null;
+      installBtn.classList.add("hidden");
+    });
+    window.addEventListener("appinstalled", () => {
+      deferredInstallPrompt = null;
+      installBtn.classList.add("hidden");
+    });
+
+    // Consume screenshots shared via Android Web Share Target (?shared=1)
+    async function loadSharedScreenshots() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("shared") !== "1" || !("caches" in window)) return;
+      try {
+        const cache = await caches.open("hs-shared-files");
+        const keys = await cache.keys();
+        const sharedFiles = [];
+        for (const req of keys) {
+          const resp = await cache.match(req);
+          if (!resp) continue;
+          const blob = await resp.blob();
+          const rawName = resp.headers.get("X-Shared-Filename");
+          const name = rawName ? decodeURIComponent(rawName) : `shared_${sharedFiles.length + 1}.png`;
+          sharedFiles.push(new File([blob], name, { type: blob.type || "image/png" }));
+          await cache.delete(req);
+        }
+        // Clean ?shared=1 from URL so refreshing doesn't re-trigger
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("shared");
+        window.history.replaceState({}, "", cleanUrl.toString());
+        if (sharedFiles.length) {
+          addFiles(sharedFiles);
+          statusEl.textContent = `Loaded ${sharedFiles.length} shared screenshot(s) — tap Scan Artifacts!`;
+        }
+      } catch (err) {
+        console.warn("Failed to load shared screenshots:", err);
+      }
+    }
+    loadSharedScreenshots();
 
     try {
       const savedCredit = localStorage.getItem("hs_include_credit");
