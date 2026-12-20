@@ -1,6 +1,10 @@
-# Hades' Star: Dark Nebula — Artifact Scanner (`hs_arts.py`)
+# Hades' Star: Dark Nebula — Artifact Scanner
 
-Lightweight local tool that reads **Shipments** screenshots (Android or Steam) using RapidOCR + OpenCV and generates a ready-to-paste Discord trade message.
+![Hades' Star Artifact Scanner Preview](docs/og-preview.png)
+
+**Live web app (100% in-browser):** https://www.gebrial.ca/hades-star-artifacts/
+
+Lightweight tool that reads **Shipments** and **Artifact Storage Station** screenshots (Android or Steam) and generates a ready-to-paste Discord trade message.
 
 ### What it extracts per artifact
 - **Artifact type:** Miner, Combat, Drone, Shield, Weapon, etc.

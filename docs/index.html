@@ -6,15 +6,20 @@
   <title>Hades' Star: Dark Nebula Artifact Scanner — Screenshot to Discord Trade List</title>
   <meta name="description" content="Free browser-based artifact scanner for Hades' Star: Dark Nebula. Upload planet Shipments or Artifact Storage Station screenshots (Android or Steam) to count artifact levels, boost percentages, and Light/Dark Quantum Star (QS) techs and copy a formatted Discord trade post." />
   <meta name="theme-color" content="#0b1019" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="canonical" href="https://www.gebrial.ca/hades-star-artifacts/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Hades' Star Artifact Scanner" />
   <meta property="og:title" content="Hades' Star: Dark Nebula Artifact Scanner" />
   <meta property="og:description" content="Turn planet Shipments &amp; Artifact Storage Station screenshots into clean, glanceable Discord trade lists — with boost % and Light/Dark Quantum Star tech detection. 100% in-browser." />
   <meta property="og:url" content="https://www.gebrial.ca/hades-star-artifacts/" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="https://www.gebrial.ca/hades-star-artifacts/og-preview.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Hades' Star: Dark Nebula Artifact Scanner" />
   <meta name="twitter:description" content="Turn Hades' Star: Dark Nebula screenshots into formatted Discord artifact trade posts. Detects level, boost %, and Light/Dark QS tech in-browser." />
+  <meta name="twitter:image" content="https://www.gebrial.ca/hades-star-artifacts/og-preview.png" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -256,7 +261,11 @@
         <button id="clearBtn" class="btn btn-secondary" disabled>Clear</button>
         <label class="checkbox-label">
           <input id="includeDebug" type="checkbox" checked />
-          Include verification overlays
+          Verification overlays
+        </label>
+        <label class="checkbox-label" style="margin-left: 8px;" title="Adds a tiny Discord subtext link at the bottom of the copied trade post">
+          <input id="includeCredit" type="checkbox" />
+          Include tool link
         </label>
       </div>
 
@@ -295,7 +304,7 @@
       scanScreenshotFile,
       aggregateArtifacts,
       formatDiscordMessage,
-    } from "./scanner.js?v=12";
+    } from "./scanner.js?v=13";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -314,6 +323,12 @@
     const ignEl = document.getElementById("ign");
     const noteEl = document.getElementById("note");
     const includeDebugEl = document.getElementById("includeDebug");
+    const includeCreditEl = document.getElementById("includeCredit");
+
+    try {
+      const savedCredit = localStorage.getItem("hs_include_credit");
+      if (savedCredit === "1") includeCreditEl.checked = true;
+    } catch {}
 
     let queuedFiles = [];
     let lastAggregated = null;
@@ -416,11 +431,18 @@
         want: wantEl.value,
         ign: ignEl.value,
         note: noteEl.value,
+        includeCredit: includeCreditEl.checked,
       });
     }
 
     [styleEl, wantEl, ignEl, noteEl].forEach((el) => el.addEventListener("input", reformat));
     styleEl.addEventListener("change", reformat);
+    includeCreditEl.addEventListener("change", () => {
+      try {
+        localStorage.setItem("hs_include_credit", includeCreditEl.checked ? "1" : "0");
+      } catch {}
+      reformat();
+    });
 
     scanBtn.addEventListener("click", async () => {
       if (!queuedFiles.length || isScanning) return;

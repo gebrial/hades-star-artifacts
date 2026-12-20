@@ -1353,7 +1353,12 @@ function formatScannableLine(item) {
   return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
 }
 
-export function formatDiscordMessage(aggregated, { style = "scannable", want = "", ign = "", note = "" } = {}) {
+const TOOL_CREDIT_LINE = "-# Scanned with [HS Artifact Scanner](<https://www.gebrial.ca/hades-star-artifacts/>)";
+
+export function formatDiscordMessage(
+  aggregated,
+  { style = "scannable", want = "", ign = "", note = "", includeCredit = false } = {}
+) {
   const total = aggregated.reduce((acc, it) => acc + it.qty, 0);
   if (total === 0) return "No artifacts detected.";
 
@@ -1384,6 +1389,7 @@ export function formatDiscordMessage(aggregated, { style = "scannable", want = "
     ];
     if (wantClean) lines.push(`**WTB:** ${wantClean}`);
     if (noteClean) lines.push(noteClean);
+    if (includeCredit) lines.push(TOOL_CREDIT_LINE);
     return lines.join("\n");
   }
 
@@ -1404,6 +1410,7 @@ export function formatDiscordMessage(aggregated, { style = "scannable", want = "
     }
     if (wantClean) lines.push(`**[WTB]** ${wantClean}`);
     if (noteClean) lines.push(noteClean);
+    if (includeCredit) lines.push(TOOL_CREDIT_LINE);
     return lines.join("\n");
   }
 
@@ -1417,8 +1424,9 @@ export function formatDiscordMessage(aggregated, { style = "scannable", want = "
     lines.push(`**${label}**`);
     for (const it of items) lines.push(formatScannableLine(it));
   }
-  if (wantClean || noteClean) lines.push("");
+  if (wantClean || noteClean || includeCredit) lines.push("");
   if (wantClean) lines.push(`**WTB:** ${wantClean}`);
   if (noteClean) lines.push(noteClean);
+  if (includeCredit) lines.push(TOOL_CREDIT_LINE);
   return lines.join("\n");
 }
