@@ -604,6 +604,18 @@ def draw_debug_overlay(img_bgr: np.ndarray, detections: Sequence[DetectedArtifac
     return out
 
 
+TYPE_EMOJI = {
+    "Weapon": "🔴",
+    "Shield": "🔵",
+    "Combat": "🟢",
+    "Drone": "🟡",
+    "Miner": "🟣",
+    "Trade": "📦",
+    "Support": "🟢",
+    "Transport": "📦",
+}
+
+
 def format_artifact_item(art: ArtifactKey, qty: int) -> str:
     details = [f"+{art.boost_pct}%"] if art.boost_pct > 0 else []
     if art.qs_polarity:
@@ -613,10 +625,21 @@ def format_artifact_item(art: ArtifactKey, qty: int) -> str:
     return f"{qty}x {art.artifact_type}{detail_str}"
 
 
+def format_scannable_line(art: ArtifactKey, qty: int) -> str:
+    emoji = TYPE_EMOJI.get(art.artifact_type, "▫️")
+    boost = f" `+{art.boost_pct}%`" if art.boost_pct > 0 else ""
+    qs = ""
+    if art.qs_polarity:
+        moon = "🌕" if art.qs_polarity == "Light" else "🌑"
+        tech = f" **{art.qs_tech}**" if art.qs_tech else ""
+        qs = f" — {moon} {art.qs_polarity}{tech}"
+    return f"• {qty}× {emoji} **{art.artifact_type}**{boost}{qs}"
+
+
 def format_discord_message(
     counts: Counter[ArtifactKey],
     *,
-    style: str = "compact",
+    style: str = "scannable",
     want: str | None = None,
     ign: str | None = None,
     note: str | None = None,
@@ -625,30 +648,73 @@ def format_discord_message(
     if total == 0:
         return "No artifacts detected."
 
+    ordered = sorted(counts.items(), key=lambda kv: kv[0].sort_key())
+
+    if style == "table":
+        rows = [
+            [
+                str(art.level) if art.level > 0 else "-",
+                f"{qty}x",
+                art.artifact_type,
+                f"+{art.boost_pct}%" if art.boost_pct > 0 else "-",
+                f"{art.qs_polarity}: {art.qs_tech or 'Unknown'}" if art.qs_polarity else "-",
+            ]
+            for art, qty in ordered
+        ]
+        headers = ["Lvl", "Qty", "Type", "Boost", "QS Tech"]
+        widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+        pad_row = lambda cols: "  ".join(
+            c.rjust(widths[i]) if i == 0 else c.ljust(widths[i]) for i, c in enumerate(cols)
+        )
+        sep = "  ".join("─" * w for w in widths)
+        lines = [
+            f"### WTS Artifacts ({total})" + (f" — IGN: `{ign}`" if ign else ""),
+            "```",
+            pad_row(headers),
+            sep,
+            *(pad_row(r) for r in rows),
+            "```",
+        ]
+        if want:
+            lines.append(f"**WTB:** {want}")
+        if note:
+            lines.append(note)
+        return "\n".join(lines)
+
     by_level: dict[int, list[tuple[ArtifactKey, int]]] = defaultdict(list)
-    for art, qty in sorted(counts.items(), key=lambda kv: kv[0].sort_key()):
+    for art, qty in ordered:
         by_level[art.level].append((art, qty))
 
     lines: list[str] = []
-    header = f"**[WTS] Artifacts ({total} total)**"
-    if ign:
-        header += f" — IGN: `{ign}`"
-    lines.append(header)
-
-    for level in sorted(by_level.keys(), reverse=True):
-        items = by_level[level]
-        lvl_label = f"Lvl {level}" if level > 0 else "Other"
-        if style == "detailed":
-            lvl_total = sum(q for _, q in items)
-            lines.append(f"• **{lvl_label}** ({lvl_total}):")
-            for art, qty in items:
-                lines.append(f"  - {format_artifact_item(art, qty)}")
-        else:
+    if style == "compact":
+        header = f"**[WTS] Artifacts ({total} total)**" + (f" — IGN: `{ign}`" if ign else "")
+        lines.append(header)
+        for level in sorted(by_level.keys(), reverse=True):
+            items = by_level[level]
+            lvl_label = f"Lvl {level}" if level > 0 else "Other"
             parts = [format_artifact_item(art, qty) for art, qty in items]
             lines.append(f"• **{lvl_label}:** {', '.join(parts)}")
+        if want:
+            lines.append(f"**[WTB]** {want}")
+        if note:
+            lines.append(note)
+        return "\n".join(lines)
 
+    # Default: "scannable"
+    lines.append(f"### WTS Artifacts ({total})" + (f" — IGN: `{ign}`" if ign else ""))
+    for idx, level in enumerate(sorted(by_level.keys(), reverse=True)):
+        items = by_level[level]
+        lvl_label = f"Lvl {level}" if level > 0 else "Other"
+        if idx > 0:
+            lines.append("")
+        lines.append(f"**{lvl_label}**")
+        for art, qty in items:
+            lines.append(format_scannable_line(art, qty))
+
+    if want or note:
+        lines.append("")
     if want:
-        lines.append(f"**[WTB]** {want}")
+        lines.append(f"**WTB:** {want}")
     if note:
         lines.append(note)
 
@@ -1029,7 +1095,7 @@ def build_parser() -> argparse.ArgumentParser:
     def add_common_scan_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--qs-icons-dir", default="qs_icons", help="Directory for named QS tech badge icons (default: qs_icons).")
         p.add_argument("--qs-threshold", type=float, default=0.62, help="QS badge silhouette match threshold (default: 0.62).")
-        p.add_argument("--style", choices=["compact", "detailed"], default="compact", help="Discord message format style.")
+        p.add_argument("--style", choices=["scannable", "table", "compact"], default="scannable", help="Discord message format style.")
         p.add_argument("--want", default=None, help="Optional WTB line, e.g. 'Lvl 11 Weapon (1:1)'.")
         p.add_argument("--ign", default=None, help="Optional in-game name for header.")
         p.add_argument("--note", default=None, help="Optional footer note.")

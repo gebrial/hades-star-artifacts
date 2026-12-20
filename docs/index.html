@@ -191,8 +191,9 @@
         <label class="field">
           Format style
           <select id="style">
-            <option value="compact" selected>Compact (per level)</option>
-            <option value="detailed">Detailed (bulleted)</option>
+            <option value="scannable" selected>Scannable (emoji list)</option>
+            <option value="table">Table (aligned columns)</option>
+            <option value="compact">Compact (1 line per level)</option>
           </select>
         </label>
         <label class="field">
@@ -237,7 +238,7 @@
       scanScreenshotFile,
       aggregateArtifacts,
       formatDiscordMessage,
-    } from "./scanner.js?v=7";
+    } from "./scanner.js?v=8";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");

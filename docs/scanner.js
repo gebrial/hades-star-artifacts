@@ -921,7 +921,18 @@ export function aggregateArtifacts(fileResults) {
   return items;
 }
 
-function formatItem(item) {
+const TYPE_EMOJI = {
+  Weapon: "🔴",
+  Shield: "🔵",
+  Combat: "🟢",
+  Drone: "🟡",
+  Miner: "🟣",
+  Trade: "📦",
+  Support: "🟢",
+  Transport: "📦",
+};
+
+function formatCompactItem(item) {
   const details = [];
   if (item.boost_pct > 0) details.push(`+${item.boost_pct}%`);
   if (item.qs_polarity) {
@@ -932,9 +943,51 @@ function formatItem(item) {
   return `${item.qty}x ${item.type}${d}`;
 }
 
-export function formatDiscordMessage(aggregated, { style = "compact", want = "", ign = "", note = "" } = {}) {
+function formatScannableLine(item) {
+  const emoji = TYPE_EMOJI[item.type] || "▫️";
+  const boost = item.boost_pct > 0 ? ` \`+${item.boost_pct}%\`` : "";
+  let qs = "";
+  if (item.qs_polarity) {
+    const moon = item.qs_polarity === "Light" ? "🌕" : "🌑";
+    const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
+    qs = ` — ${moon} ${item.qs_polarity}${tech}`;
+  }
+  return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
+}
+
+export function formatDiscordMessage(aggregated, { style = "scannable", want = "", ign = "", note = "" } = {}) {
   const total = aggregated.reduce((acc, it) => acc + it.qty, 0);
   if (total === 0) return "No artifacts detected.";
+
+  const ignClean = ign.trim();
+  const wantClean = want.trim();
+  const noteClean = note.trim();
+
+  if (style === "table") {
+    const rows = aggregated.map((it) => [
+      it.level > 0 ? String(it.level) : "-",
+      `${it.qty}x`,
+      it.type,
+      it.boost_pct > 0 ? `+${it.boost_pct}%` : "-",
+      it.qs_polarity ? `${it.qs_polarity}: ${it.qs_tech || "Unknown"}` : "-",
+    ]);
+    const headers = ["Lvl", "Qty", "Type", "Boost", "QS Tech"];
+    const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)));
+    const padRow = (cols) => cols.map((c, i) => (i === 0 ? c.padStart(widths[i]) : c.padEnd(widths[i]))).join("  ");
+    const sep = widths.map((w) => "─".repeat(w)).join("  ");
+
+    const lines = [
+      `### WTS Artifacts (${total})${ignClean ? ` — IGN: \`${ignClean}\`` : ""}`,
+      "```",
+      padRow(headers),
+      sep,
+      ...rows.map(padRow),
+      "```",
+    ];
+    if (wantClean) lines.push(`**WTB:** ${wantClean}`);
+    if (noteClean) lines.push(noteClean);
+    return lines.join("\n");
+  }
 
   const byLevel = new Map();
   for (const it of aggregated) {
@@ -943,21 +996,31 @@ export function formatDiscordMessage(aggregated, { style = "compact", want = "",
   }
   const levels = Array.from(byLevel.keys()).sort((a, b) => b - a);
   const lines = [];
-  const ignClean = ign.trim();
-  lines.push(`**[WTS] Artifacts (${total} total)**${ignClean ? ` — IGN: \`${ignClean}\`` : ""}`);
 
-  for (const lvl of levels) {
+  if (style === "compact") {
+    lines.push(`**[WTS] Artifacts (${total} total)**${ignClean ? ` — IGN: \`${ignClean}\`` : ""}`);
+    for (const lvl of levels) {
+      const items = byLevel.get(lvl);
+      const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
+      lines.push(`• **${label}:** ${items.map(formatCompactItem).join(", ")}`);
+    }
+    if (wantClean) lines.push(`**[WTB]** ${wantClean}`);
+    if (noteClean) lines.push(noteClean);
+    return lines.join("\n");
+  }
+
+  // Default: "scannable" — color-coded emojis matching in-game hexagons, 1 item per line, grouped by level
+  lines.push(`### WTS Artifacts (${total})${ignClean ? ` — IGN: \`${ignClean}\`` : ""}`);
+  for (let idx = 0; idx < levels.length; idx++) {
+    const lvl = levels[idx];
     const items = byLevel.get(lvl);
     const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
-    if (style === "detailed") {
-      const lvlTotal = items.reduce((a, b) => a + b.qty, 0);
-      lines.push(`• **${label}** (${lvlTotal}):`);
-      for (const it of items) lines.push(`  - ${formatItem(it)}`);
-    } else {
-      lines.push(`• **${label}:** ${items.map(formatItem).join(", ")}`);
-    }
+    if (idx > 0) lines.push("");
+    lines.push(`**${label}**`);
+    for (const it of items) lines.push(formatScannableLine(it));
   }
-  if (want.trim()) lines.push(`**[WTB]** ${want.trim()}`);
-  if (note.trim()) lines.push(note.trim());
+  if (wantClean || noteClean) lines.push("");
+  if (wantClean) lines.push(`**WTB:** ${wantClean}`);
+  if (noteClean) lines.push(noteClean);
   return lines.join("\n");
 }
