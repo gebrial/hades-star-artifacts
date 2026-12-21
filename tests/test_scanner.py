@@ -17,21 +17,26 @@ QS_ICONS_DIR = PROJECT_ROOT / "qs_icons"
 
 class TestDarkNebulaScanner(unittest.TestCase):
     def test_stacked_shipment_labels(self) -> None:
-        image = hs_arts.read_image_bgr(FIXTURES_DIR / "stacked-shipments.png")
-        _, detections = hs_arts.parse_shipments_screenshot(image, [])
-        self.assertEqual(
-            [detection.artifact for detection in detections],
-            [hs_arts.ArtifactKey("Transport", 11, 358, None, None)] * 2,
-        )
+        for filename in ("stacked-shipments.png", "shipments-panel.png", "desktop-shipments.png"):
+            with self.subTest(filename=filename):
+                image = hs_arts.read_image_bgr(FIXTURES_DIR / filename)
+                _, detections = hs_arts.parse_shipments_screenshot(image, [])
+                self.assertEqual(
+                    [detection.artifact for detection in detections],
+                    [hs_arts.ArtifactKey("Transport", 11, 358, None, None)] * 2,
+                )
 
     def test_desktop_storage_ignores_map_graphics(self) -> None:
-        image = hs_arts.read_image_bgr(FIXTURES_DIR / "desktop-storage.png")
-        _, detections = hs_arts.parse_shipments_screenshot(image, [])
         expected_types = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
-        self.assertEqual(
-            [detection.artifact for detection in detections],
-            [hs_arts.ArtifactKey(artifact_type, 11, 358, None, None) for artifact_type in expected_types],
-        )
+        for filename in ("desktop-storage.png", "desktop-storage-second-view.png"):
+            with self.subTest(filename=filename):
+                image = hs_arts.read_image_bgr(FIXTURES_DIR / filename)
+                station, detections = hs_arts.parse_shipments_screenshot(image, [])
+                self.assertEqual(station, "Artifact Storage Station")
+                self.assertEqual(
+                    [detection.artifact for detection in detections],
+                    [hs_arts.ArtifactKey(artifact_type, 11, 358, None, None) for artifact_type in expected_types],
+                )
 
     def test_timed_artifact_cards(self) -> None:
         image = hs_arts.read_image_bgr(FIXTURES_DIR / "timed-artifact-cards.png")
@@ -49,7 +54,13 @@ class TestDarkNebulaScanner(unittest.TestCase):
         image = hs_arts.read_image_bgr(FIXTURES_DIR / "artifact-container.png")
         station, detections = hs_arts.parse_shipments_screenshot(image, [])
         self.assertEqual(station, "Artifact Container")
-        self.assertEqual(len(detections), 8)
+        self.assertEqual(
+            [detection.artifact for detection in detections],
+            [
+                hs_arts.ArtifactKey(artifact_type, 11, 358, None, None)
+                for artifact_type in ("Combat", "Drone", "Combat", "Miner", "Shield", "Miner", "Shield", "Shield")
+            ],
+        )
         self.assertTrue(all(detection.planet == station for detection in detections))
 
     def test_multi_factor_level_resolution(self) -> None:

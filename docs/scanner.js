@@ -855,16 +855,17 @@ function inferHighLevelFromHexRing(ctx, imgW, imgH, pill, raisedRing = false) {
   }
 
   const v12 = brightCount(0);
-  const v4 = brightCount(120);
+  // On the small desktop cards, center the side samples on the lower diagonal orbs.
+  const v4 = brightCount(smallPill ? 135 : 120);
   const v6 = brightCount(180);
-  const v8 = brightCount(240);
+  const v8 = brightCount(smallPill ? 225 : 240);
   // Resolution-independent bright-pixel ratio across the 4 sampled patches
   const patchArea = (half * 2 + 1) * (half * 2 + 1);
   const totalSampled = patchArea * 4;
   if ((v12 + v4 + v6 + v8) / Math.max(1, totalSampled) < 0.14) return 0;
   if (raisedRing && Math.min(v12, v4, v8) < patchArea * 0.14) return 0;
   // Lvl 11 has 3 giant orbs at 12h/4h/8h and a small orb at 6h
-  if (v6 < (smallPill ? 0.85 : 0.78) * Math.min(v4, v8)) return 11;
+  if (v6 < 0.78 * Math.min(v4, v8)) return 11;
   // Lvl 10 has 2 giant orbs at 12h and 6h
   if (v12 >= 0.62 * v6) return 10;
   // Lvl 9 has 1 giant orb at 6h

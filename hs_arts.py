@@ -500,13 +500,17 @@ def infer_high_level_from_hex_ring(
         patch = img_bgr[y0:y1, x0:x1]
         return int((patch.max(axis=2) >= 220).sum())
 
-    v12, v4, v6, v8 = bright_count(0), bright_count(120), bright_count(180), bright_count(240)
+    # On the small desktop cards, center the side samples on the lower diagonal orbs.
+    v12 = bright_count(0)
+    v4 = bright_count(135 if small_pill else 120)
+    v6 = bright_count(180)
+    v8 = bright_count(225 if small_pill else 240)
     patch_area = (half * 2 + 1) * (half * 2 + 1)
     if (v12 + v4 + v6 + v8) / max(1, patch_area * 4) < 0.14:
         return 0
     if raised_ring and min(v12, v4, v8) < patch_area * 0.14:
         return 0
-    if v6 < (0.85 if small_pill else 0.78) * min(v4, v8):
+    if v6 < 0.78 * min(v4, v8):
         return 11
     if v12 >= 0.62 * v6:
         return 10

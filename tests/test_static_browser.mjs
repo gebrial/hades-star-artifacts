@@ -9,14 +9,25 @@ import path from "node:path";
 
 const BASE_URL = process.argv[2] || "http://localhost:8080/";
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
+// The older Android samples are optional local files. The checked-in fixtures are required.
+const OPTIONAL_SAMPLES = [
+  "23305_arrakis.png",
+  "23304_arrakis_1.png",
+  "23303_gauss_1.png",
+  "23309_storage_station.png",
+  "23311_storage_scrolled.png",
+];
+const missingSamples = new Set(OPTIONAL_SAMPLES.filter(
+  (name) => !fs.existsSync(path.join(PROJECT_ROOT, "samples", name))
+));
 const SAMPLES = [
-  path.join(PROJECT_ROOT, "samples", "23305_arrakis.png"),
-  path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png"),
-  path.join(PROJECT_ROOT, "samples", "23303_gauss_1.png"),
-  path.join(PROJECT_ROOT, "samples", "23309_storage_station.png"),
-  path.join(PROJECT_ROOT, "samples", "23311_storage_scrolled.png"),
+  ...OPTIONAL_SAMPLES.filter((name) => !missingSamples.has(name))
+    .map((name) => path.join(PROJECT_ROOT, "samples", name)),
   path.join(PROJECT_ROOT, "tests", "fixtures", "stacked-shipments.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "shipments-panel.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-shipments.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-second-view.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "artifact-container.png"),
 ];
@@ -200,6 +211,9 @@ async function run() {
     if (!finalStatus.startsWith("Done")) {
       throw new Error(`Expected Done status, got: "${finalStatus}"`);
     }
+    const transportRows = Array.from({ length: 2 }, () => ["Transport", "Lvl 11", "+358%", "\u2014"]);
+    const desktopStorageRows = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
+      .map((type) => [type, "Lvl 11", "+358%", "\u2014"]);
     const expectedByFile = {
       "23305_arrakis.png": [
         ["Miner", "Lvl 9", "+258%", "—"],
@@ -233,14 +247,11 @@ async function run() {
         ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
         ["Drone", "Lvl 11", "+360%", "Dark QS: Cerberus Drone"],
       ],
-      "stacked-shipments.png": [
-        ["Transport", "Lvl 11", "+358%", "\u2014"],
-        ["Transport", "Lvl 11", "+358%", "\u2014"],
-      ],
-      "desktop-storage.png": [
-        ...["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
-          .map((type) => [type, "Lvl 11", "+358%", "\u2014"]),
-      ],
+      "stacked-shipments.png": transportRows,
+      "shipments-panel.png": transportRows,
+      "desktop-shipments.png": transportRows,
+      "desktop-storage.png": desktopStorageRows,
+      "desktop-storage-second-view.png": desktopStorageRows,
       "timed-artifact-cards.png": [
         ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
         ["Shield", "Lvl 11", "+358%", "\u2014"],
@@ -253,9 +264,11 @@ async function run() {
     const failures = [];
     const expectedTitles = {
       "desktop-storage.png": "Artifact Storage Station",
+      "desktop-storage-second-view.png": "Artifact Storage Station",
       "artifact-container.png": "Artifact Container",
     };
     for (const [fname, expRows] of Object.entries(expectedByFile)) {
+      if (missingSamples.has(fname)) continue;
       const card = rowsText.find((c) => (c.meta || "").includes(fname));
       if (!card) {
         failures.push(`Missing result card for ${fname}`);
