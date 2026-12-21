@@ -16,6 +16,9 @@ const SAMPLES = [
   path.join(PROJECT_ROOT, "samples", "23309_storage_station.png"),
   path.join(PROJECT_ROOT, "samples", "23311_storage_scrolled.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "stacked-shipments.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "artifact-container.png"),
 ];
 
 const CHROME_PATHS = [
@@ -157,7 +160,7 @@ async function run() {
     }
     console.log("PWA + SHARE TARGET CHECK OK:", JSON.stringify(pwaCheck));
 
-    // Attach the Android samples and the stacked-label PC crop to #fileInput
+    // Attach the Android and PC screenshots to #fileInput
     const { root } = await send("DOM.getDocument", { depth: -1 });
     const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#fileInput" });
     await send("DOM.setFileInputFiles", { nodeId, files: SAMPLES });
@@ -234,9 +237,24 @@ async function run() {
         ["Transport", "Lvl 11", "+358%", "\u2014"],
         ["Transport", "Lvl 11", "+358%", "\u2014"],
       ],
+      "desktop-storage.png": [
+        ...["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
+          .map((type) => [type, "Lvl 11", "+358%", "\u2014"]),
+      ],
+      "timed-artifact-cards.png": [
+        ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
+        ["Shield", "Lvl 11", "+358%", "\u2014"],
+        ["Shield", "Lvl 10", "+358%", "\u2014"],
+      ],
+      "artifact-container.png": ["Combat", "Drone", "Combat", "Miner", "Shield", "Miner", "Shield", "Shield"]
+        .map((type) => [type, "Lvl 11", "+358%", "\u2014"]),
     };
 
     const failures = [];
+    const expectedTitles = {
+      "desktop-storage.png": "Artifact Storage Station",
+      "artifact-container.png": "Artifact Container",
+    };
     for (const [fname, expRows] of Object.entries(expectedByFile)) {
       const card = rowsText.find((c) => (c.meta || "").includes(fname));
       if (!card) {
@@ -247,6 +265,9 @@ async function run() {
         failures.push(
           `Mismatch in ${fname}:\n  expected: ${JSON.stringify(expRows)}\n  actual:   ${JSON.stringify(card.rows)}`
         );
+      }
+      if (expectedTitles[fname] && card.title !== expectedTitles[fname]) {
+        failures.push(`Wrong title for ${fname}: ${card.title}`);
       }
     }
     if (failures.length) {

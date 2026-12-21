@@ -11,18 +11,46 @@ import hs_arts
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SAMPLES_DIR = PROJECT_ROOT / "samples"
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 QS_ICONS_DIR = PROJECT_ROOT / "qs_icons"
 
 
 class TestDarkNebulaScanner(unittest.TestCase):
     def test_stacked_shipment_labels(self) -> None:
-        path = Path(__file__).resolve().parent / "fixtures" / "stacked-shipments.png"
-        image = hs_arts.read_image_bgr(path)
+        image = hs_arts.read_image_bgr(FIXTURES_DIR / "stacked-shipments.png")
         _, detections = hs_arts.parse_shipments_screenshot(image, [])
         self.assertEqual(
             [detection.artifact for detection in detections],
             [hs_arts.ArtifactKey("Transport", 11, 358, None, None)] * 2,
         )
+
+    def test_desktop_storage_ignores_map_graphics(self) -> None:
+        image = hs_arts.read_image_bgr(FIXTURES_DIR / "desktop-storage.png")
+        _, detections = hs_arts.parse_shipments_screenshot(image, [])
+        expected_types = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
+        self.assertEqual(
+            [detection.artifact for detection in detections],
+            [hs_arts.ArtifactKey(artifact_type, 11, 358, None, None) for artifact_type in expected_types],
+        )
+
+    def test_timed_artifact_cards(self) -> None:
+        image = hs_arts.read_image_bgr(FIXTURES_DIR / "timed-artifact-cards.png")
+        _, detections = hs_arts.parse_shipments_screenshot(image, hs_arts.load_qs_icons(QS_ICONS_DIR))
+        self.assertEqual(
+            [detection.artifact for detection in detections],
+            [
+                hs_arts.ArtifactKey("Drone", 11, 360, "Dark", "Decoy Drone"),
+                hs_arts.ArtifactKey("Shield", 11, 358, None, None),
+                hs_arts.ArtifactKey("Shield", 10, 358, None, None),
+            ],
+        )
+
+    def test_artifact_container_uses_its_own_title(self) -> None:
+        image = hs_arts.read_image_bgr(FIXTURES_DIR / "artifact-container.png")
+        station, detections = hs_arts.parse_shipments_screenshot(image, [])
+        self.assertEqual(station, "Artifact Container")
+        self.assertEqual(len(detections), 8)
+        self.assertTrue(all(detection.planet == station for detection in detections))
 
     def test_multi_factor_level_resolution(self) -> None:
         # Both agree

@@ -478,12 +478,16 @@ def classify_hexagon_artifact_type(bgr_patch: np.ndarray) -> str | None:
     return "Weapon"
 
 
-def infer_high_level_from_hex_ring(img_bgr: np.ndarray, pill_cx: float, pill_y1: float, pw: float) -> int:
+def infer_high_level_from_hex_ring(
+    img_bgr: np.ndarray, pill_cx: float, pill_y1: float, pw: float, *, raised_ring: bool = False
+) -> int:
     """Fallback when the bottom mint level square is scrolled off behind Deposited Hydrogen."""
     img_h, img_w = img_bgr.shape[:2]
-    cy = pill_y1 + pw * 0.90
+    small_pill = pw < 65
+    center_offset = 0.94 if small_pill else 0.90
+    cy = pill_y1 + pw * (0.615 if raised_ring else center_offset)
     r_orb = pw * 0.30
-    half = max(8, int(round(pw * 0.10)))
+    half = max(3, int(round(pw * 0.10)))
 
     def bright_count(deg: float) -> int:
         rad = np.deg2rad(deg - 90.0)
@@ -500,7 +504,9 @@ def infer_high_level_from_hex_ring(img_bgr: np.ndarray, pill_cx: float, pill_y1:
     patch_area = (half * 2 + 1) * (half * 2 + 1)
     if (v12 + v4 + v6 + v8) / max(1, patch_area * 4) < 0.14:
         return 0
-    if v6 < 0.78 * min(v4, v8):
+    if raised_ring and min(v12, v4, v8) < patch_area * 0.14:
+        return 0
+    if v6 < (0.85 if small_pill else 0.78) * min(v4, v8):
         return 11
     if v12 >= 0.62 * v6:
         return 10
@@ -534,8 +540,8 @@ def read_storage_card_level(img_bgr: np.ndarray, pill_x0: float, pill_y1: float,
     img_h, img_w = img_bgr.shape[:2]
     sx0 = max(0, int(round(pill_x0 - pw * 0.30)))
     sx1 = min(img_w, int(round(pill_x0 + pw * 0.28)))
-    sy0 = max(0, int(round(pill_y1 + pw * 1.95)))
-    sy1 = min(img_h, int(round(pill_y1 + pw * 2.65)))
+    sy0 = max(0, int(round(pill_y1 + pw * 1.65)))
+    sy1 = min(img_h, int(round(pill_y1 + pw * 2.35)))
     sub = img_bgr[sy0:sy1, sx0:sx1]
     if sub.shape[0] < 12 or sub.shape[1] < 12:
         return 0
@@ -543,13 +549,17 @@ def read_storage_card_level(img_bgr: np.ndarray, pill_x0: float, pill_y1: float,
     b, g, r = sub[:, :, 0].astype(int), sub[:, :, 1].astype(int), sub[:, :, 2].astype(int)
     mask = (g >= 185) & (b >= 145) & (r >= 120) & (g >= r + 15)
     ys, xs = np.where(mask)
-    if len(xs) < 60:
+    min_side = max(8, round(pw * 0.12))
+    if len(xs) < min_side * min_side * 0.65:
+        return 0
+    bw, bh = int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)
+    if not (min_side <= bw <= pw * 0.32 and min_side <= bh <= pw * 0.32 and 0.7 <= bw / bh <= 1.4):
         return 0
     bx0 = sx0 + int(xs.min()) + 2
     by0 = sy0 + int(ys.min()) + 2
     bx1 = sx0 + int(xs.max()) - 1
     by1 = sy0 + int(ys.max()) - 1
-    if bx1 - bx0 < 8 or by1 - by0 < 8:
+    if bx1 - bx0 < 6 or by1 - by0 < 6:
         return 0
 
     patch = img_bgr[by0:by1, bx0:bx1]
@@ -593,11 +603,12 @@ def parse_storage_station(
     boxes: Sequence[OcrBox],
     qs_templates: Sequence[QsIconTemplate],
     *,
+    station_name: str = "Artifact Storage Station",
     qs_threshold: float = 0.45,
     unknown_dir: Path | None = None,
     unknown_cache: list[tuple[str, np.ndarray, Path]] | None = None,
 ) -> tuple[str | None, list[DetectedArtifact]]:
-    """Parse Artifact Storage Station card grid screenshots."""
+    """Parse the shared card grid in an Artifact Storage Station or Artifact Container."""
     img_h, img_w = img_bgr.shape[:2]
     # Merge visual mint-bordered pills with any non-overlapping OCR '%' pills
     pill_rects: list[tuple[int, int, int, int]] = list(find_storage_boost_pills(img_bgr))
@@ -654,6 +665,12 @@ def parse_storage_station(
             level = read_storage_card_level(img_bgr, float(px0), float(py1), pw)
         if level == 0:
             level = infer_high_level_from_hex_ring(img_bgr, pill_cx, float(py1), pw)
+        raised_ring = False
+        if level == 0 and boost_pct:
+            level = infer_high_level_from_hex_ring(img_bgr, pill_cx, float(py1), pw, raised_ring=True)
+            raised_ring = level > 0
+        if not level and not boost_pct:
+            continue
 
         qs_polarity: str | None = None
         qs_tech: str | None = None
@@ -662,8 +679,8 @@ def parse_storage_station(
 
         qx0 = int(round(px1 - pw * 0.34))
         qx1 = int(round(px1 + pw * 0.25))
-        qy0 = int(round(py1 - (py1 - py0) * 0.08))
-        qy1 = int(round(py1 + pw * 0.58))
+        qy0 = int(round(py1 - (pw * 0.16 if raised_ring else (py1 - py0) * 0.08)))
+        qy1 = int(round(py1 + pw * (0.38 if raised_ring else 0.58)))
         found = tighten_badge_box(img_bgr, (qx0, qy0, qx1, qy1))
         if found is not None:
             qs_badge_bbox, qs_polarity = found
@@ -693,7 +710,7 @@ def parse_storage_station(
                     qs_polarity=qs_polarity,
                     qs_tech=qs_tech,
                 ),
-                planet="Artifact Storage Station",
+                planet=station_name,
                 row_bbox=card_bbox,
                 boost_bbox=(px0, py0, px1, py1),
                 qs_badge_bbox=qs_badge_bbox,
@@ -701,7 +718,7 @@ def parse_storage_station(
             )
         )
 
-    return "Artifact Storage Station", results
+    return station_name, results
 
 
 def read_split_shipment_boost(
@@ -749,16 +766,18 @@ def parse_shipments_screenshot(
     """Parse all artifact rows from a Dark Nebula Shipments screenshot."""
     boxes = run_ocr(img_bgr)
     full_upper = " ".join(b.text.upper() for b in boxes)
+    is_artifact_container = bool(re.search(r"\bARTIFACT\s*CONTAINER\b", full_upper))
     is_research_station = "RESEARCH" in full_upper and "STATION" in full_upper
-    if not is_research_station and (
+    is_storage_station = (
         ("STORAGE" in full_upper and "STATION" in full_upper)
-        or "STORED ARTIFACTS" in full_upper
-        or "STOREDARTIFACTS" in full_upper
-    ):
+        or bool(re.search(r"STORED\s*ARTIFACTS", full_upper))
+    )
+    if is_artifact_container or (is_storage_station and not is_research_station):
         return parse_storage_station(
             img_bgr,
             boxes,
             qs_templates,
+            station_name="Artifact Container" if is_artifact_container else "Artifact Storage Station",
             qs_threshold=qs_threshold,
             unknown_dir=unknown_dir,
             unknown_cache=unknown_cache,

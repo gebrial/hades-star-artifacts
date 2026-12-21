@@ -827,13 +827,15 @@ function findStorageBoostPills(ctx, imgW, imgH) {
   return pills;
 }
 
-function inferHighLevelFromHexRing(ctx, imgW, imgH, pill) {
+function inferHighLevelFromHexRing(ctx, imgW, imgH, pill, raisedRing = false) {
   // Fallback when the bottom mint level square is scrolled off behind Deposited Hydrogen:
   // Inspect the glowing orb ring at [12h, 4h, 6h, 8h] around the hexagon center.
   const cx = pill.cx;
-  const cy = pill.y1 + pill.w * 0.90;
+  const smallPill = pill.w < 65;
+  const centerOffset = raisedRing ? 0.615 : (smallPill ? 0.94 : 0.90);
+  const cy = pill.y1 + pill.w * centerOffset;
   const rOrb = pill.w * 0.30;
-  const half = Math.max(8, Math.round(pill.w * 0.10));
+  const half = Math.max(3, Math.round(pill.w * 0.10));
 
   function brightCount(deg) {
     const rad = ((deg - 90) * Math.PI) / 180;
@@ -860,8 +862,9 @@ function inferHighLevelFromHexRing(ctx, imgW, imgH, pill) {
   const patchArea = (half * 2 + 1) * (half * 2 + 1);
   const totalSampled = patchArea * 4;
   if ((v12 + v4 + v6 + v8) / Math.max(1, totalSampled) < 0.14) return 0;
+  if (raisedRing && Math.min(v12, v4, v8) < patchArea * 0.14) return 0;
   // Lvl 11 has 3 giant orbs at 12h/4h/8h and a small orb at 6h
-  if (v6 < 0.78 * Math.min(v4, v8)) return 11;
+  if (v6 < (smallPill ? 0.85 : 0.78) * Math.min(v4, v8)) return 11;
   // Lvl 10 has 2 giant orbs at 12h and 6h
   if (v12 >= 0.62 * v6) return 10;
   // Lvl 9 has 1 giant orb at 6h
@@ -895,7 +898,9 @@ async function readStorageCardLevelFromPill(srcCanvas, ctx, pill, worker) {
   }
   const bw = maxX - minX + 1;
   const bh = maxY - minY + 1;
-  if (count < 120 || bw < 14 || bh < 14 || bw / bh < 0.7 || bw / bh > 1.4) return 0;
+  const minSide = Math.max(8, Math.round(pill.w * 0.12));
+  if (count < minSide * minSide * 0.65 || bw < minSide || bh < minSide ||
+      bw > pill.w * 0.32 || bh > pill.w * 0.32 || bw / bh < 0.7 || bw / bh > 1.4) return 0;
 
   const bx0 = sx0 + minX + 2;
   const by0 = sy0 + minY + 2;
@@ -903,7 +908,7 @@ async function readStorageCardLevelFromPill(srcCanvas, ctx, pill, worker) {
   const by1 = sy0 + maxY - 1;
   const cw = bx1 - bx0;
   const ch = by1 - by0;
-  if (cw < 8 || ch < 8) return 0;
+  if (cw < 6 || ch < 6) return 0;
 
   const scale = 3;
   const pad = 24;
@@ -993,7 +998,9 @@ async function readStorageCardBoostFromPill(srcCanvas, pill, worker) {
   return val;
 }
 
-async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, filename) {
+async function parseStorageStation(
+  srcCanvas, ctx, templates, worker, includeDebug, filename, stationName = "Artifact Storage Station"
+) {
   // Anchor on every mint-bordered '+ NNN%' boost pill (catches both full rows and partially-scrolled bottom rows!)
   const pills = findStorageBoostPills(ctx, srcCanvas.width, srcCanvas.height);
   const detections = [];
@@ -1015,6 +1022,14 @@ async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, inc
     if (level === 0) {
       level = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill);
     }
+    let raisedRing = false;
+    if (level === 0 && boostPct) {
+      // Cards with research timers place the ring and the QS badge closer to the boost pill.
+      level = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill, true);
+      raisedRing = level > 0;
+    }
+    // Map graphics can resemble a pill but lack both a readable boost and level evidence.
+    if (!level && !boostPct) continue;
 
     // 4. Check upper-right corner of card for Light or Dark QS tech badge
     let qsPolarity = null;
@@ -1024,8 +1039,8 @@ async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, inc
 
     const qx0 = pill.x1 - pill.w * 0.34;
     const qx1 = pill.x1 + pill.w * 0.25;
-    const qy0 = pill.y1 - pill.h * 0.08;
-    const qy1 = pill.y1 + pill.w * 0.58;
+    const qy0 = pill.y1 - (raisedRing ? pill.w * 0.16 : pill.h * 0.08);
+    const qy1 = pill.y1 + pill.w * (raisedRing ? 0.38 : 0.58);
     const found = tightenBadgeBox(ctx, srcCanvas.width, srcCanvas.height, qx0, qy0, qx1, qy1);
     if (found) {
       qsBadgeBbox = found.bbox;
@@ -1056,7 +1071,7 @@ async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, inc
     filename,
     width: srcCanvas.width,
     height: srcCanvas.height,
-    planet: "Artifact Storage Station",
+    planet: stationName,
     count: detections.length,
     artifacts: detections,
     debugImage: includeDebug ? renderDebugOverlay(srcCanvas, detections) : null,
@@ -1077,16 +1092,15 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
   const ocrResult = await worker.recognize(ocrCanvas);
   let boxes = extractOcrBoxes(ocrResult);
 
-  // Detect Artifact Storage Station screen (card grid layout); ignore Research Station
+  // Artifact Container and Artifact Storage Station share the stored-card layout.
   const fullUpper = boxes.map((b) => b.text.toUpperCase()).join(" ");
+  const isArtifactContainer = /\bARTIFACT\s*CONTAINER\b/.test(fullUpper);
   const isResearchStation = fullUpper.includes("RESEARCH") && fullUpper.includes("STATION");
-  if (
-    !isResearchStation &&
-    ((fullUpper.includes("STORAGE") && fullUpper.includes("STATION")) ||
-      fullUpper.includes("STORED ARTIFACTS") ||
-      fullUpper.includes("STOREDARTIFACTS"))
-  ) {
-    return parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, file.name);
+  const isStorageStation = (fullUpper.includes("STORAGE") && fullUpper.includes("STATION")) ||
+    /STORED\s*ARTIFACTS/.test(fullUpper);
+  if (isArtifactContainer || (isStorageStation && !isResearchStation)) {
+    const stationName = isArtifactContainer ? "Artifact Container" : "Artifact Storage Station";
+    return parseStorageStation(srcCanvas, ctx, templates, worker, includeDebug, file.name, stationName);
   }
 
   let anchors = findShipmentAnchors(boxes, true);
@@ -1094,7 +1108,7 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
   if (!anchors.length) {
     // Geometric fallback: if header OCR missed STORAGE STATION, check for Storage Station mint-bordered pills
     if (!isResearchStation && findStorageBoostPills(ctx, srcCanvas.width, srcCanvas.height).length > 0) {
-      return parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, file.name);
+      return parseStorageStation(srcCanvas, ctx, templates, worker, includeDebug, file.name);
     }
   }
 
