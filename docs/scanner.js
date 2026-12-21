@@ -728,17 +728,18 @@ function classifyHexagonArtifactType(ctx, imgW, imgH, x0, y0, x1, y1) {
   if (w < 10 || h < 10) return null;
 
   const data = ctx.getImageData(rx0, ry0, w, h).data;
+  const minSaturation = w < 48 ? 0.24 : 0.32;
   let sinSum = 0, cosSum = 0, count = 0;
   for (let i = 0; i < data.length; i += 4) {
     const { h: hue, s, v } = rgbToHueDeg(data[i], data[i + 1], data[i + 2]);
-    if (s >= 0.32 && v >= 0.47) {
+    if (s >= minSaturation && v >= 0.47) {
       const rad = (hue * Math.PI) / 180;
       sinSum += Math.sin(rad);
       cosSum += Math.cos(rad);
       count++;
     }
   }
-  if (count < 80) return null;
+  if (count < Math.min(80, Math.max(22, w * h * 0.025))) return null;
   let meanDeg = (Math.atan2(sinSum / count, cosSum / count) * 180) / Math.PI;
   if (meanDeg < 0) meanDeg += 360;
 
@@ -781,12 +782,11 @@ function findStorageBoostPills(ctx, imgW, imgH) {
   const visited = new Uint8Array(imgW * imgH);
   const pills = [];
   const stack = [];
-  // Scale off the shorter image dimension so widescreen Steam screenshots (e.g. 1920x1080)
-  // with a centered Storage Station panel don't reject smaller pills!
+  // The game UI can occupy a small part of the image, especially after clipboard scaling.
   const minDim = Math.min(imgW, imgH);
-  const minW = Math.max(48, Math.round(minDim * 0.06));
+  const minW = 28;
   const maxW = Math.max(200, Math.round(minDim * 0.30));
-  const minH = Math.max(20, Math.round(minDim * 0.024));
+  const minH = 13;
   const maxH = Math.max(90, Math.round(minDim * 0.12));
 
   for (let y = 0; y < imgH; y++) {
@@ -816,8 +816,9 @@ function findStorageBoostPills(ctx, imgW, imgH) {
       const w = maxX - minX + 1;
       const h = maxY - minY + 1;
       const ratio = w / h;
-      // Hollow rounded-rectangle pill border: area < 65% of bounding box
-      if (w >= minW && w <= maxW && h >= minH && h <= maxH && ratio >= 1.6 && ratio <= 3.3 && area < w * h * 0.65) {
+      // Dilation fills more of a small pill when its text connects to the border.
+      const maxFill = w < 48 ? 0.76 : 0.65;
+      if (w >= minW && w <= maxW && h >= minH && h <= maxH && ratio >= 1.6 && ratio <= 3.3 && area < w * h * maxFill) {
         pills.push({ x0: minX, y0: minY, x1: maxX + 1, y1: maxY + 1, w, h, cx: (minX + maxX + 1) / 2 });
       }
     }
@@ -1029,8 +1030,8 @@ async function parseStorageStation(
       level = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill, true);
       raisedRing = level > 0;
     }
-    // Map graphics can resemble a pill but lack both a readable boost and level evidence.
-    if (!level && !boostPct) continue;
+    // Small map markers can resemble a pill and even have a nearby glow.
+    if (!boostPct && (pill.w < 48 || !level)) continue;
 
     // 4. Check upper-right corner of card for Light or Dark QS tech badge
     let qsPolarity = null;

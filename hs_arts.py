@@ -461,8 +461,9 @@ def classify_hexagon_artifact_type(bgr_patch: np.ndarray) -> str | None:
     if bgr_patch.size == 0:
         return None
     hsv = cv2.cvtColor(bgr_patch, cv2.COLOR_BGR2HSV)
-    mask = (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 120)
-    if int(mask.sum()) < 80:
+    min_saturation = 61 if bgr_patch.shape[1] < 48 else 80
+    mask = (hsv[:, :, 1] >= min_saturation) & (hsv[:, :, 2] >= 120)
+    if int(mask.sum()) < min(80, max(22, mask.size * 0.025)):
         return None
     h_deg = hsv[:, :, 0][mask].astype(np.float32) * 2.0
     ang = np.deg2rad(h_deg)
@@ -526,14 +527,15 @@ def find_storage_boost_pills(img_bgr: np.ndarray) -> list[tuple[int, int, int, i
     num, _, stats, _ = cv2.connectedComponentsWithStats(mask)
 
     min_dim = min(img_w, img_h)
-    min_w, max_w = max(48, int(round(min_dim * 0.06))), max(200, int(round(min_dim * 0.30)))
-    min_h, max_h = max(20, int(round(min_dim * 0.024))), max(90, int(round(min_dim * 0.12)))
+    min_w, max_w = 28, max(200, int(round(min_dim * 0.30)))
+    min_h, max_h = 13, max(90, int(round(min_dim * 0.12)))
 
     pills: list[tuple[int, int, int, int]] = []
     for i in range(1, num):
         x, y, w, h, area = (int(stats[i, j]) for j in range(5))
         ratio = w / max(h, 1)
-        if min_w <= w <= max_w and min_h <= h <= max_h and 1.6 <= ratio <= 3.3 and area < w * h * 0.65:
+        max_fill = 0.76 if w < 48 else 0.65
+        if min_w <= w <= max_w and min_h <= h <= max_h and 1.6 <= ratio <= 3.3 and area < w * h * max_fill:
             pills.append((x, y, x + w, y + h))
     pills.sort(key=lambda p: (round(p[1] / 40), p[0]))
     return pills
@@ -673,7 +675,7 @@ def parse_storage_station(
         if level == 0 and boost_pct:
             level = infer_high_level_from_hex_ring(img_bgr, pill_cx, float(py1), pw, raised_ring=True)
             raised_ring = level > 0
-        if not level and not boost_pct:
+        if not boost_pct and (px1 - px0 < 48 or not level):
             continue
 
         qs_polarity: str | None = None

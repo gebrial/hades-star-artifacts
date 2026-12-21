@@ -28,9 +28,18 @@ class TestDarkNebulaScanner(unittest.TestCase):
 
     def test_desktop_storage_ignores_map_graphics(self) -> None:
         expected_types = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
-        for filename in ("desktop-storage.png", "desktop-storage-second-view.png"):
-            with self.subTest(filename=filename):
+        for filename, scale in (
+            ("desktop-storage.png", 1),
+            ("desktop-storage-second-view.png", 1),
+            ("desktop-storage-third-view.png", 1),
+            ("desktop-storage-third-view.png", 0.9),
+        ):
+            with self.subTest(filename=filename, scale=scale):
                 image = hs_arts.read_image_bgr(FIXTURES_DIR / filename)
+                if scale != 1:
+                    image = hs_arts.cv2.resize(
+                        image, None, fx=scale, fy=scale, interpolation=hs_arts.cv2.INTER_AREA
+                    )
                 station, detections = hs_arts.parse_shipments_screenshot(image, [])
                 self.assertEqual(station, "Artifact Storage Station")
                 self.assertEqual(

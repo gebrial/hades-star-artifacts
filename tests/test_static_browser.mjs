@@ -28,6 +28,7 @@ const SAMPLES = [
   path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-shipments.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-second-view.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-third-view.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "artifact-container.png"),
 ];
@@ -252,6 +253,7 @@ async function run() {
       "desktop-shipments.png": transportRows,
       "desktop-storage.png": desktopStorageRows,
       "desktop-storage-second-view.png": desktopStorageRows,
+      "desktop-storage-third-view.png": desktopStorageRows,
       "timed-artifact-cards.png": [
         ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
         ["Shield", "Lvl 11", "+358%", "\u2014"],
@@ -265,6 +267,7 @@ async function run() {
     const expectedTitles = {
       "desktop-storage.png": "Artifact Storage Station",
       "desktop-storage-second-view.png": "Artifact Storage Station",
+      "desktop-storage-third-view.png": "Artifact Storage Station",
       "artifact-container.png": "Artifact Container",
     };
     for (const [fname, expRows] of Object.entries(expectedByFile)) {
@@ -285,6 +288,40 @@ async function run() {
     }
     if (failures.length) {
       throw new Error("E2E assertions failed:\n" + failures.join("\n"));
+    }
+
+    const storagePng = fs.readFileSync(
+      path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-third-view.png")
+    ).toString("base64");
+    await evalJs(`
+      (async () => {
+        document.getElementById("clearBtn").click();
+        const png = await (await fetch("data:image/png;base64,${storagePng}")).blob();
+        const bitmap = await createImageBitmap(png);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(bitmap.width * 0.9);
+        canvas.height = Math.round(bitmap.height * 0.9);
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        const scaled = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File([scaled], "image.png", { type: "image/png" }));
+        window.dispatchEvent(new ClipboardEvent("paste", { clipboardData }));
+        document.getElementById("scanBtn").click();
+      })()
+    `);
+    let pasteStatus = "";
+    for (let i = 0; i < 80; i++) {
+      pasteStatus = await evalJs('document.getElementById("status").textContent');
+      if (/^(Done|Scan failed)/.test(pasteStatus)) break;
+      await sleep(250);
+    }
+    const pastedRows = await evalJs(`
+      Array.from(document.querySelectorAll(".planet-card tbody tr"), tr =>
+        Array.from(tr.querySelectorAll("td"), td => td.textContent.trim()))
+    `);
+    if (!pasteStatus.startsWith("Done") || JSON.stringify(pastedRows) !== JSON.stringify(desktopStorageRows)) {
+      throw new Error("Resized desktop clipboard scan failed: " + pasteStatus + " " + JSON.stringify(pastedRows));
     }
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
