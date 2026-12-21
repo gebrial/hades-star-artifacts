@@ -219,6 +219,22 @@
       cursor: pointer;
     }
     .btn-install:hover { background: rgba(77, 208, 225, 0.24); }
+    .result-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-sm {
+      padding: 7px 12px;
+      font-size: 0.82rem;
+    }
+    .report-hint {
+      margin-top: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .report-hint strong { color: var(--text); }
     .hidden { display: none; }
     footer.info-footer {
       margin-top: 28px;
@@ -299,9 +315,13 @@
     <section id="resultSection" class="card hidden">
       <div class="planet-head">
         <div class="planet-title">Discord Trade Message (<span id="totalCount">0</span> artifacts)</div>
-        <button id="copyBtn" class="btn btn-ok">Copy for Discord</button>
+        <div class="result-actions">
+          <button id="reportBtn" class="btn btn-secondary btn-sm" type="button" title="Copy scan summary to send with your screenshot on Discord">Report misread</button>
+          <button id="copyBtn" class="btn btn-ok" type="button">Copy for Discord</button>
+        </div>
       </div>
       <textarea id="discordOutput" class="discord-box"></textarea>
+      <div id="reportHint" class="report-hint hidden"></div>
       <div id="planetResults"></div>
     </section>
 
@@ -316,6 +336,9 @@
         </ul>
       </details>
       <div>
+        Found a misread? DM <strong>@blueshift314</strong> on Discord with your screenshot (or open a <a href="https://github.com/gebrial/hades-star-artifacts/issues" target="_blank" rel="noopener">GitHub issue</a>).
+      </div>
+      <div style="margin-top: 6px;">
         Open source on <a href="https://github.com/gebrial/hades-star-artifacts" target="_blank" rel="noopener">GitHub</a> •
         Module icons &amp; game data sourced from <a href="https://userxinos.github.io/HadesSpace/" target="_blank" rel="noopener">HadesSpace</a>.
       </div>
@@ -328,7 +351,7 @@
       scanScreenshotFile,
       aggregateArtifacts,
       formatDiscordMessage,
-    } from "./scanner.js?v=13";
+    } from "./scanner.js?v=14";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -340,6 +363,8 @@
     const totalCountEl = document.getElementById("totalCount");
     const discordOutput = document.getElementById("discordOutput");
     const copyBtn = document.getElementById("copyBtn");
+    const reportBtn = document.getElementById("reportBtn");
+    const reportHint = document.getElementById("reportHint");
     const planetResults = document.getElementById("planetResults");
 
     const styleEl = document.getElementById("style");
@@ -437,6 +462,7 @@
 
     let queuedFiles = [];
     let lastAggregated = null;
+    let lastScanResults = [];
     let qsTemplates = [];
     let isScanning = false;
 
@@ -533,8 +559,10 @@
       if (isScanning) return;
       queuedFiles = [];
       lastAggregated = null;
+      lastScanResults = [];
       renderThumbs();
       resultSection.classList.add("hidden");
+      reportHint.classList.add("hidden");
       statusEl.textContent = `Ready — loaded ${qsTemplates.length} module icons.`;
     });
 
@@ -579,11 +607,13 @@
           });
           results.push(res);
         }
+        lastScanResults = results;
         lastAggregated = aggregateArtifacts(results);
         const total = lastAggregated.reduce((a, b) => a + b.qty, 0);
         totalCountEl.textContent = total;
         reformat();
         renderPlanets(results);
+        reportHint.classList.add("hidden");
         resultSection.classList.remove("hidden");
         statusEl.textContent = `Done — found ${total} artifact(s) across ${results.length} screenshot(s).`;
       } catch (err) {
@@ -653,24 +683,72 @@
       }
     }
 
-    copyBtn.addEventListener("click", async () => {
-      const orig = copyBtn.textContent;
-      let copied = false;
+    async function copyToClipboard(text, fallbackTextarea = null) {
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(discordOutput.value);
-          copied = true;
+          await navigator.clipboard.writeText(text);
+          return true;
         }
       } catch {}
-      if (!copied) {
-        discordOutput.focus();
-        discordOutput.select();
-        try {
-          copied = Boolean(document.execCommand("copy"));
-        } catch {
-          copied = false;
+      const ta = fallbackTextarea || document.createElement("textarea");
+      let temp = false;
+      if (!fallbackTextarea) {
+        temp = true;
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+      }
+      ta.focus();
+      ta.select();
+      let copied = false;
+      try {
+        copied = Boolean(document.execCommand("copy"));
+      } catch {
+        copied = false;
+      }
+      if (temp) document.body.removeChild(ta);
+      return copied;
+    }
+
+    function buildMisreadReport(results) {
+      const lines = [
+        "HS Artifact Scanner — Misread Report",
+        `Browser: ${navigator.userAgent}`,
+      ];
+      for (const r of results) {
+        const dims = r.width && r.height ? `${r.width}x${r.height}` : "unknown size";
+        lines.push(`\n[${r.filename}] (${dims}) — ${r.planet || "Unknown screen"} (${r.count} found)`);
+        if (!r.artifacts.length) {
+          lines.push("  (no artifacts detected)");
+        } else {
+          for (const a of r.artifacts) {
+            const qs = a.qs_polarity
+              ? ` | ${a.qs_polarity} QS: ${a.qs_tech || "Unknown"}${a.qs_match_score != null ? ` (${a.qs_match_score})` : ""}`
+              : "";
+            lines.push(`  - ${a.type} Lvl ${a.level} +${a.boost_pct}%${qs}`);
+          }
         }
       }
+      return "```\n" + lines.join("\n") + "\n```\nExpected: (describe what was misread + attach screenshot)";
+    }
+
+    reportBtn.addEventListener("click", async () => {
+      if (!lastScanResults.length) return;
+      const report = buildMisreadReport(lastScanResults);
+      const copied = await copyToClipboard(report);
+      const orig = reportBtn.textContent;
+      reportBtn.textContent = copied ? "Debug info copied!" : "Copy failed";
+      reportHint.innerHTML = copied
+        ? `Debug summary copied — DM <strong>@blueshift314</strong> on Discord and paste it along with your screenshot.`
+        : `DM <strong>@blueshift314</strong> on Discord with your screenshot and what it misread.`;
+      reportHint.classList.remove("hidden");
+      setTimeout(() => (reportBtn.textContent = orig), 2200);
+    });
+
+    copyBtn.addEventListener("click", async () => {
+      const orig = copyBtn.textContent;
+      const copied = await copyToClipboard(discordOutput.value, discordOutput);
       copyBtn.textContent = copied ? "Copied!" : "Press Ctrl+C to copy";
       setTimeout(() => (copyBtn.textContent = orig), 1800);
     });

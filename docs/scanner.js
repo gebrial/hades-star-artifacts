@@ -1026,6 +1026,8 @@ async function parseStorageStation(srcCanvas, ctx, boxes, templates, worker, inc
 
   return {
     filename,
+    width: srcCanvas.width,
+    height: srcCanvas.height,
     planet: "Artifact Storage Station",
     count: detections.length,
     artifacts: detections,
@@ -1079,6 +1081,8 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     }
     return {
       filename: file.name,
+      width: srcCanvas.width,
+      height: srcCanvas.height,
       planet,
       count: 0,
       artifacts: [],
@@ -1237,6 +1241,8 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
 
   return {
     filename: file.name,
+    width: srcCanvas.width,
+    height: srcCanvas.height,
     planet,
     count: detections.length,
     artifacts: detections,
