@@ -8,8 +8,9 @@
  *    HadesSpace module icons.
  */
 
-const ARTIFACT_TYPE_RE =
-  /\b(MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT)\s*ARTIFACT\b/i;
+const ARTIFACT_TYPES = "MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT";
+const ARTIFACT_TYPE_RE = new RegExp(`\\b(${ARTIFACT_TYPES})\\s*ARTIFACT\\b`, "i");
+const SPLIT_ARTIFACT_TYPE_RE = new RegExp(`^(${ARTIFACT_TYPES})$`, "i");
 const LEVEL_RE = /L[E3][VW][E3][LI1]\s*(\d{1,2})/i;
 const BOOST_RE = /(\d{2,4})\s*%/;
 const TONS_RE = /\b(\d{1,3})\s*tons?\b/i;
@@ -425,13 +426,16 @@ function buildPreprocessedOcrCanvas(srcCanvas) {
   return dst;
 }
 
-function extractOcrBoxes(ocrResult) {
+function extractOcrBoxes(ocrResult, scale = 1) {
+  function scaledBounds({ x0, y0, x1, y1 }) {
+    return { x0: x0 / scale, y0: y0 / scale, x1: x1 / scale, y1: y1 / scale };
+  }
   const boxes = [];
   const lines = ocrResult?.data?.lines || [];
   for (const line of lines) {
     const text = (line.text || "").trim();
     if (!text || !line.bbox) continue;
-    const { x0, y0, x1, y1 } = line.bbox;
+    const { x0, y0, x1, y1 } = scaledBounds(line.bbox);
     boxes.push({
       x0, y0, x1, y1,
       cx: (x0 + x1) / 2,
@@ -448,7 +452,7 @@ function extractOcrBoxes(ocrResult) {
     const text = (word.text || "").trim();
     if (!text || !word.bbox) continue;
     if (BOOST_RE.test(text)) {
-      const { x0, y0, x1, y1 } = word.bbox;
+      const { x0, y0, x1, y1 } = scaledBounds(word.bbox);
       boxes.push({
         x0, y0, x1, y1,
         cx: (x0 + x1) / 2,
@@ -486,6 +490,30 @@ function extractPlanetName(boxes) {
 
 function capitalize(s) {
   return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s;
+}
+
+function findShipmentAnchors(boxes, includeSplit = false) {
+  const lines = boxes.filter((box) => !box.isWord);
+  const anchors = [];
+  for (const box of lines) {
+    let match = ARTIFACT_TYPE_RE.exec(box.text);
+    let splitRowStep = 0;
+    if (!match && includeSplit) {
+      const type = SPLIT_ARTIFACT_TYPE_RE.exec(box.text);
+      const label = type && lines.find((next) =>
+        /^ARTI\s*FACT\b/i.test(next.text) &&
+        next.y0 > box.y0 &&
+        next.y0 - box.y0 <= box.h * 2.5 &&
+        Math.abs(next.x0 - box.x0) <= box.h
+      );
+      if (label) {
+        match = type;
+        splitRowStep = (label.y0 - box.y0) * 5.3;
+      }
+    }
+    if (match) anchors.push({ box, type: capitalize(match[1]), splitRowStep });
+  }
+  return anchors.sort((a, b) => a.box.y0 - b.box.y0);
 }
 
 function findGreenBoostPill(ctx, imgW, imgH, anchor, rowStep) {
@@ -1047,7 +1075,7 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
   const ocrCanvas = buildPreprocessedOcrCanvas(srcCanvas);
   const worker = await getOcrWorker(onProgress);
   const ocrResult = await worker.recognize(ocrCanvas);
-  const boxes = extractOcrBoxes(ocrResult);
+  let boxes = extractOcrBoxes(ocrResult);
 
   // Detect Artifact Storage Station screen (card grid layout); ignore Research Station
   const fullUpper = boxes.map((b) => b.text.toUpperCase()).join(" ");
@@ -1061,24 +1089,37 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     return parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, file.name);
   }
 
-  const planet = extractPlanetName(boxes);
-
-  // 1. Anchor on '<TYPE> ARTIFACT' lines
-  const anchors = [];
-  for (const b of boxes) {
-    if (b.isWord) continue;
-    const m = ARTIFACT_TYPE_RE.exec(b.text);
-    if (m) {
-      anchors.push({ box: b, type: capitalize(m[1]) });
-    }
-  }
-  anchors.sort((a, b) => a.box.y0 - b.box.y0);
+  let anchors = findShipmentAnchors(boxes, true);
 
   if (!anchors.length) {
     // Geometric fallback: if header OCR missed STORAGE STATION, check for Storage Station mint-bordered pills
     if (!isResearchStation && findStorageBoostPills(ctx, srcCanvas.width, srcCanvas.height).length > 0) {
       return parseStorageStation(srcCanvas, ctx, boxes, templates, worker, includeDebug, file.name);
     }
+  }
+
+  if (!anchors.some(({ box }) => ARTIFACT_TYPE_RE.test(box.text)) && !isResearchStation) {
+    // Sparse text mode reads stacked labels without joining them to nearby map graphics.
+    const scale = Math.max(1, Math.min(2, 3200 / Math.max(ocrCanvas.width, ocrCanvas.height)));
+    const scaled = document.createElement("canvas");
+    scaled.width = Math.ceil(ocrCanvas.width * scale);
+    scaled.height = Math.ceil(ocrCanvas.height * scale);
+    scaled.getContext("2d").drawImage(ocrCanvas, 0, 0, ocrCanvas.width * scale, ocrCanvas.height * scale);
+    await worker.setParameters({ tessedit_pageseg_mode: "11" });
+    try {
+      const sparseBoxes = extractOcrBoxes(await worker.recognize(scaled), scale);
+      const sparseAnchors = findShipmentAnchors(sparseBoxes, true);
+      if (sparseAnchors.length >= anchors.length && sparseAnchors.length) {
+        boxes = sparseBoxes;
+        anchors = sparseAnchors;
+      }
+    } finally {
+      await worker.setParameters({ tessedit_pageseg_mode: "3" });
+    }
+  }
+
+  const planet = extractPlanetName(boxes);
+  if (!anchors.length) {
     return {
       filename: file.name,
       width: srcCanvas.width,
@@ -1099,7 +1140,7 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     diffs.sort((a, b) => a - b);
     rowStep = diffs[Math.floor(diffs.length / 2)];
   } else {
-    rowStep = anchors[0].box.h * 5.2;
+    rowStep = anchors[0].splitRowStep || anchors[0].box.h * 5.2;
   }
 
   const detections = [];

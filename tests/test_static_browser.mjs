@@ -15,6 +15,7 @@ const SAMPLES = [
   path.join(PROJECT_ROOT, "samples", "23303_gauss_1.png"),
   path.join(PROJECT_ROOT, "samples", "23309_storage_station.png"),
   path.join(PROJECT_ROOT, "samples", "23311_storage_scrolled.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "stacked-shipments.png"),
 ];
 
 const CHROME_PATHS = [
@@ -156,7 +157,7 @@ async function run() {
     }
     console.log("PWA + SHARE TARGET CHECK OK:", JSON.stringify(pwaCheck));
 
-    // Attach the 3 real Android screenshots to #fileInput
+    // Attach the Android samples and the stacked-label PC crop to #fileInput
     const { root } = await send("DOM.getDocument", { depth: -1 });
     const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#fileInput" });
     await send("DOM.setFileInputFiles", { nodeId, files: SAMPLES });
@@ -229,6 +230,10 @@ async function run() {
         ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
         ["Drone", "Lvl 11", "+360%", "Dark QS: Cerberus Drone"],
       ],
+      "stacked-shipments.png": [
+        ["Transport", "Lvl 11", "+358%", "\u2014"],
+        ["Transport", "Lvl 11", "+358%", "\u2014"],
+      ],
     };
 
     const failures = [];
@@ -247,7 +252,7 @@ async function run() {
     if (failures.length) {
       throw new Error("E2E assertions failed:\n" + failures.join("\n"));
     }
-    console.log("\nALL 22/22 E2E ASSERTIONS PASSED!");
+    console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();
   } finally {

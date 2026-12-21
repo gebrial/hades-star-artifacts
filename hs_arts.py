@@ -43,10 +43,10 @@ import numpy as np
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 
-ARTIFACT_TYPE_PATTERN = re.compile(
-    r"\b(MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT)\s*ARTIFACT\b",
-    re.IGNORECASE,
-)
+ARTIFACT_TYPES = "MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT"
+ARTIFACT_TYPE_PATTERN = re.compile(rf"\b({ARTIFACT_TYPES})\s*ARTIFACT\b", re.IGNORECASE)
+SPLIT_ARTIFACT_TYPE_PATTERN = re.compile(rf"({ARTIFACT_TYPES})", re.IGNORECASE)
+ARTIFACT_LABEL_PATTERN = re.compile(r"ARTI\s*FACT\b", re.IGNORECASE)
 LEVEL_PATTERN = re.compile(r"\bLEVEL\s*(\d{1,2})\b", re.IGNORECASE)
 BOOST_PATTERN = re.compile(r"(\d{2,4})\s*%")
 TONS_PATTERN = re.compile(r"\b(\d{1,3})\s*tons?\b", re.IGNORECASE)
@@ -704,6 +704,40 @@ def parse_storage_station(
     return "Artifact Storage Station", results
 
 
+def read_split_shipment_boost(
+    img_bgr: np.ndarray, anchor: OcrBox, row_step: float
+) -> OcrBox | None:
+    # Stacked labels leave the boost pill below the artifact icon. Isolate the mint text.
+    height, width = img_bgr.shape[:2]
+    x0 = min(width, round(anchor.x0 + row_step * 2.2))
+    x1 = min(width, round(anchor.x0 + row_step * 3.3))
+    y0 = min(height, round(anchor.y0 + row_step * 0.55))
+    y1 = min(height, round(anchor.y0 + row_step * 0.95))
+    if x1 <= x0 or y1 <= y0:
+        return None
+
+    blue, green, red = cv2.split(img_bgr[y0:y1, x0:x1].astype(np.int16))
+    mint = (
+        (green > red + 20) & (blue > red + 8) & (green >= 115) & (green <= 202)
+        & (blue - green <= 2) & (green - blue <= 28)
+    )
+    gray = np.where(mint, 255 - np.clip((green - 115) * 255 / 50, 0, 255), 255).astype(np.uint8)
+    scale, padding = 3, 16
+    scaled = cv2.resize(gray, None, fx=scale, fy=scale)
+    padded = cv2.copyMakeBorder(scaled, padding, padding, padding, padding, cv2.BORDER_CONSTANT, value=255)
+    for box in run_ocr(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR)):
+        if BOOST_PATTERN.search(box.text):
+            return OcrBox(
+                x0 + round((box.x0 - padding) / scale),
+                y0 + round((box.y0 - padding) / scale),
+                x0 + round((box.x1 - padding) / scale),
+                y0 + round((box.y1 - padding) / scale),
+                box.text,
+                box.score,
+            )
+    return None
+
+
 def parse_shipments_screenshot(
     img_bgr: np.ndarray,
     qs_templates: Sequence[QsIconTemplate],
@@ -732,12 +766,23 @@ def parse_shipments_screenshot(
 
     planet = extract_planet_name(boxes)
 
-    # 1. Anchor on every '<TYPE> ARTIFACT' line
-    anchors: list[tuple[OcrBox, str]] = []
+    # The artifact type and label can appear on one line or on two stacked lines.
+    anchors: list[tuple[OcrBox, str, float]] = []
     for b in boxes:
         m = ARTIFACT_TYPE_PATTERN.search(b.text)
         if m:
-            anchors.append((b, m.group(1).capitalize()))
+            anchors.append((b, m.group(1).capitalize(), 0))
+            continue
+        m = SPLIT_ARTIFACT_TYPE_PATTERN.fullmatch(b.text)
+        if m:
+            for label in boxes:
+                if (
+                    ARTIFACT_LABEL_PATTERN.match(label.text)
+                    and 0 < label.y0 - b.y0 <= b.h * 2.5
+                    and abs(label.x0 - b.x0) <= b.h
+                ):
+                    anchors.append((b, m.group(1).capitalize(), (label.y0 - b.y0) * 5.3))
+                    break
     anchors.sort(key=lambda pair: pair[0].y0)
 
     if not anchors:
@@ -757,13 +802,13 @@ def parse_shipments_screenshot(
         diffs = [anchors[i + 1][0].y0 - anchors[i][0].y0 for i in range(len(anchors) - 1)]
         row_step = float(np.median(diffs))
     else:
-        row_step = anchors[0][0].h * 5.2
+        row_step = anchors[0][2] or anchors[0][0].h * 5.2
 
     results: list[DetectedArtifact] = []
     if unknown_cache is None:
         unknown_cache = []
 
-    for anchor_box, art_type in anchors:
+    for anchor_box, art_type, split_row_step in anchors:
         row_top = int(anchor_box.y0 - row_step * 0.15)
         row_bot = int(anchor_box.y0 + row_step * 0.90)
 
@@ -799,6 +844,9 @@ def parse_shipments_screenshot(
         ]
         if boost_candidates:
             boost_box = min(boost_candidates, key=lambda b: abs(b.cy - (anchor_box.y0 + row_step * 0.65)))
+        elif split_row_step:
+            boost_box = read_split_shipment_boost(img_bgr, anchor_box, row_step)
+        if boost_box:
             m = BOOST_PATTERN.search(boost_box.text)
             if m:
                 boost_pct = int(m.group(1))

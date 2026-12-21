@@ -15,6 +15,15 @@ QS_ICONS_DIR = PROJECT_ROOT / "qs_icons"
 
 
 class TestDarkNebulaScanner(unittest.TestCase):
+    def test_stacked_shipment_labels(self) -> None:
+        path = Path(__file__).resolve().parent / "fixtures" / "stacked-shipments.png"
+        image = hs_arts.read_image_bgr(path)
+        _, detections = hs_arts.parse_shipments_screenshot(image, [])
+        self.assertEqual(
+            [detection.artifact for detection in detections],
+            [hs_arts.ArtifactKey("Transport", 11, 358, None, None)] * 2,
+        )
+
     def test_multi_factor_level_resolution(self) -> None:
         # Both agree
         self.assertEqual(hs_arts.resolve_shipment_level(9, 8), 9)
