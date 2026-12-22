@@ -42,6 +42,14 @@
   }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+  <script
+    async
+    src="https://cloud.umami.is/script.js"
+    data-website-id="2330f9b7-e6a1-4798-83a6-9ac63f0f0040"
+    data-domains="www.gebrial.ca"
+    data-exclude-search="true"
+    data-exclude-hash="true"
+  ></script>
   <style>
     :root {
       --bg: #0b1019;
@@ -331,7 +339,7 @@
         <ul>
           <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
           <li><strong>Artifact Storage Station:</strong> Reads stored artifact cards (including scrolled rows), level badges, boost %, and Light/Dark QS tech badges.</li>
-          <li><strong>Privacy:</strong> Everything runs 100% locally in your browser using WebAssembly OCR and HTML5 Canvas — screenshots are never uploaded to any server.</li>
+          <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scan starts and outcomes, and successful copies. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
           <li><strong>Discord-ready formats:</strong> Switch instantly between Scannable (color-coded emoji list), Table (aligned columns), and Compact (1 line per level).</li>
         </ul>
       </details>
@@ -586,9 +594,18 @@
       reformat();
     });
 
+    async function trackUsage(event, data) {
+      try {
+        await window.umami?.track(event, data);
+      } catch {
+        // Analytics is optional, including when the app runs offline.
+      }
+    }
+
     scanBtn.addEventListener("click", async () => {
       if (!queuedFiles.length || isScanning) return;
       isScanning = true;
+      void trackUsage("scan_started");
       const batch = queuedFiles.slice();
       renderThumbs(false);
       statusEl.className = "status";
@@ -616,9 +633,11 @@
         reportHint.classList.add("hidden");
         resultSection.classList.remove("hidden");
         statusEl.textContent = `Done — found ${total} artifact(s) across ${results.length} screenshot(s).`;
+        void trackUsage("scan_outcome", { result: total > 0 ? "artifacts_found" : "no_artifacts" });
       } catch (err) {
         statusEl.className = "status error";
         statusEl.textContent = `Scan failed: ${err.message}`;
+        void trackUsage("scan_outcome", { result: "error" });
       } finally {
         isScanning = false;
         renderThumbs(false);
@@ -749,6 +768,7 @@
     copyBtn.addEventListener("click", async () => {
       const orig = copyBtn.textContent;
       const copied = await copyToClipboard(discordOutput.value, discordOutput);
+      if (copied) void trackUsage("discord_post_copied");
       copyBtn.textContent = copied ? "Copied!" : "Press Ctrl+C to copy";
       setTimeout(() => (copyBtn.textContent = orig), 1800);
     });
