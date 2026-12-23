@@ -43,7 +43,6 @@ if (!chromeExe) {
   process.exit(1);
 }
 
-const PORT = 9234;
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hs-cdp-"));
 
 const chrome = spawn(
@@ -51,7 +50,7 @@ const chrome = spawn(
   [
     "--headless=new",
     "--disable-gpu",
-    `--remote-debugging-port=${PORT}`,
+    "--remote-debugging-port=0", // Chrome picks a free port, so simultaneous runs stay separate
     `--user-data-dir=${userDataDir}`,
     "--no-first-run",
     "--no-default-browser-check",
@@ -67,7 +66,9 @@ function sleep(ms) {
 async function waitForPageTarget() {
   for (let i = 0; i < 40; i++) {
     try {
-      const resp = await fetch(`http://127.0.0.1:${PORT}/json/list`);
+      // Chrome writes the port it picked to the first line of this file in its own profile
+      const [port] = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8").split("\n");
+      const resp = await fetch(`http://127.0.0.1:${port}/json/list`);
       const targets = await resp.json();
       const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
       if (page) return page;
@@ -792,7 +793,12 @@ async function run() {
   } finally {
     chrome.kill();
     await sleep(300);
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (err) {
+      // Chrome can hold its profile a little longer; that must not hide or change the test result
+      console.warn(`Could not remove ${userDataDir}: ${err.message}`);
+    }
   }
 }
 
