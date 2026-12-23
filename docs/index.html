@@ -422,7 +422,7 @@
       MAX_ARTIFACT_LEVEL,
       TYPE_EMOJI,
       POLARITY_EMOJI,
-    } from "./scanner.js?v=24";
+    } from "./scanner.js?v=25";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -889,8 +889,8 @@
                 return `
                   <tr>
                     <td>${escapeHtml(a.type)}</td>
-                    <td>Lvl ${a.level}</td>
-                    <td><span class="pill pill-boost">+${a.boost_pct}%</span></td>
+                    <td>Lvl ${a.level || "?"}</td>
+                    <td><span class="pill pill-boost">+${a.boost_pct || "?"}%</span></td>
                     <td>${qsHtml}</td>
                   </tr>
                 `;
@@ -952,7 +952,7 @@
             const qs = a.qs_polarity
               ? ` | ${a.qs_polarity} QS: ${a.qs_tech || "Unknown"}${a.qs_match_score != null ? ` (${a.qs_match_score})` : ""}`
               : "";
-            lines.push(`  - ${a.type} Lvl ${a.level} +${a.boost_pct}%${qs}`);
+            lines.push(`  - ${a.type} Lvl ${a.level || "?"} +${a.boost_pct || "?"}%${qs}`);
           }
         }
       }

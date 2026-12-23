@@ -80,6 +80,185 @@ async function waitForPageTarget() {
   throw new Error("Timed out waiting for Chrome DevTools target");
 }
 
+/**
+ * Scan an image directly and return the raw result. `edit` is the body of a function (context, canvas)
+ * that changes the picture first, and `crop` is the [x, y, width, height] to keep.
+ */
+async function scanImage(evalJs, file, { edit = "", crop = null, scale = 1 } = {}) {
+  const png = fs.readFileSync(file).toString("base64");
+  return evalJs(`
+    (async () => {
+      const src = document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0];
+      const { loadQsTemplates, scanScreenshotFile } = await import("./" + src);
+      const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
+      const full = document.createElement("canvas");
+      full.width = bitmap.width;
+      full.height = bitmap.height;
+      const context = full.getContext("2d");
+      context.drawImage(bitmap, 0, 0);
+      ((context, canvas) => { ${edit} })(context, full);
+      const [x, y, w, h] = ${JSON.stringify(crop)} || [0, 0, full.width, full.height];
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(w * ${scale});
+      canvas.height = Math.round(h * ${scale});
+      canvas.getContext("2d").drawImage(full, x, y, w, h, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      return scanScreenshotFile(new File([blob], "test.png", { type: "image/png" }), await loadQsTemplates("qs_icons"), {
+        includeDebug: false,
+      });
+    })()
+  `);
+}
+
+async function checkHeadersAndUncertainty(evalJs) {
+  const failures = [];
+  const expect = (label, actual, expected) => {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      failures.push(`${label}:\n  expected: ${JSON.stringify(expected)}\n  actual:   ${JSON.stringify(actual)}`);
+    }
+  };
+  const fixture = (name) => path.join(PROJECT_ROOT, "tests", "fixtures", name);
+  const sample = (name) => path.join(PROJECT_ROOT, "samples", name);
+  const header = (r) => [r.planet, r.locationRead, r.locationKey, r.total && `${r.total.used}/${r.total.capacity} ${r.total.unit}`];
+  const cards = (r, ...fields) => r.artifacts.map((a) => fields.map((field) => a[field]));
+  const uncertain = (r) => r.artifacts.map((a) => a.uncertain.join("+"));
+
+  // Name, location flag and key, and total for every image, as seen in the picture.
+  const noTitle = ["Artifact cards (title not visible)", false, null, null];
+  const noPlanet = ["Shipments (planet name not read)", false, null, null];
+  const storage = (total) => ["Artifact Storage Station", true, "storage-station", total];
+  const planet = (name, total) => [name, true, `planet:${name.toLowerCase()}`, total];
+  const images = {
+    [sample("23303_gauss_1.png")]: [planet("1f - Gauss I", "88/130 tons"), ["", "", ""]],
+    [sample("23304_arrakis_1.png")]: [planet("1a - Arrakis I", "88/130 tons"), ["", "", ""]],
+    [sample("23305_arrakis.png")]: [planet("1a - Arrakis", "112/130 tons"), ["", "", "", "", "", ""]],
+    [sample("23306_research_station.png")]: [["Research Station", true, "research-station", null], []],
+    [sample("23309_storage_station.png")]: [storage("4/8 count"), ["", "", "", ""]],
+    // The bottom row is cut off below its hexagons, so its levels come from the orb ring.
+    [sample("23311_storage_scrolled.png")]: [storage("6/8 count"), ["", "", "", "", "level", "level"]],
+    [fixture("stacked-shipments.png")]: [noPlanet, ["", ""]],
+    [fixture("shipments-panel.png")]: [planet("1a - Arrakis", "80/130 tons"), ["", ""]],
+    [fixture("desktop-shipments.png")]: [planet("1a - Arrakis", "80/130 tons"), ["", ""]],
+    [fixture("timed-artifact-cards.png")]: [noTitle, ["level", "level", "level"]],
+    [fixture("artifact-container.png")]: [["Artifact Container", true, "container", null], Array(8).fill("")],
+  };
+  for (const name of ["desktop-storage.png", "desktop-storage-second-view.png", "desktop-storage-third-view.png"]) {
+    images[fixture(name)] = [storage("8/8 count"), ["", "", "", "", "level", "level", "level", "level"]];
+  }
+  // The last card of these two is in the Carried Artifacts section, which the total leaves out. Its level
+  // square is too small to read. So are two of the squares in the scrolled view, but nothing is cut off.
+  images[fixture("desktop-storage-social-panel.png")] = [
+    storage("8/8 count"), ["", "", "", "", "level", "level", "level", "level", "level"],
+    { clipped: [4, 5, 6, 7], carried: [8] },
+  ];
+  images[fixture("desktop-storage-scrolled-qs.png")] = [
+    storage("8/8 count"), ["level", "", "", "level", "level"], { clipped: [], carried: [4] },
+  ];
+  const indexesOf = (r, field) => r.artifacts.flatMap((a, i) => (a[field] ? [i] : []));
+  for (const [file, [expectedHeader, expectedUncertain, sections = {}]] of Object.entries(images)) {
+    if (!fs.existsSync(file)) continue;
+    const name = path.basename(file);
+    const result = await scanImage(evalJs, file);
+    console.log(`HEADER ${name}: ${JSON.stringify(header(result))}`);
+    expect(`Header of ${name}`, header(result), expectedHeader);
+    expect(`Uncertain fields of ${name}`, uncertain(result), expectedUncertain);
+    const partlyHidden = expectedUncertain.flatMap((fields, i) => (fields && result.locationRead ? [i] : []));
+    expect(`Clipped cards of ${name}`, indexesOf(result, "clipped"), sections.clipped || partlyHidden);
+    expect(`Carried cards of ${name}`, indexesOf(result, "carried"), sections.carried || []);
+    expect(`Hidden cards of ${name}`, result.hiddenCards.length, 0);
+  }
+
+  // Grid and list positions.
+  const grid = [0, 1].flatMap((row) => [0, 1, 2, 3].map((col) => [row, col]));
+  expect("Card positions", cards(await scanImage(evalJs, fixture("artifact-container.png")), "row", "col"), grid);
+  if (fs.existsSync(sample("23305_arrakis.png"))) {
+    // Hide the second shipment's text. The rows after it keep their place in the list.
+    const missed = await scanImage(evalJs, sample("23305_arrakis.png"), {
+      edit: 'context.fillStyle = "#1b1f22"; context.fillRect(140, 670, 220, 85);',
+    });
+    expect("Shipment rows around a missed one", cards(missed, "row", "level", "tons"),
+      [[0, 9, 8], [2, 9, 8], [3, 10, 20], [4, 10, 20], [5, 11, 40]]);
+  }
+
+  // A trailing I, II or III makes a different planet. Shift the name left and draw the strokes.
+  for (const [numeral, shift] of [["I", 7], ["II", 11], ["III", 14]]) {
+    const result = await scanImage(evalJs, fixture("shipments-panel.png"), {
+      edit: `
+        const name = context.getImageData(245, 78, 120, 30);
+        const [r, g, b] = context.getImageData(240, 90, 1, 1).data;
+        context.fillStyle = "rgb(" + [r, g, b] + ")";
+        context.fillRect(225, 78, 160, 30);
+        context.putImageData(name, 245 - ${shift}, 78);
+        context.fillStyle = "#5b8597";
+        for (let i = 0; i < ${numeral.length}; i++) context.fillRect(366 - ${shift} + i * 6, 84, 2, 17);
+      `,
+    });
+    expect(`Planet with numeral ${numeral}`, header(result), planet(`1a - Arrakis ${numeral}`, "80/130 tons"));
+  }
+
+  // Unreadable headers give null, not a guess.
+  const fillPanel = (x, y, w, h) => `context.fillStyle = "#21323a"; context.fillRect(${[x, y, w, h]});`;
+  const nameHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(290, 78, 40, 30) });
+  expect("Partly covered planet name", header(nameHidden), ["Shipments (planet name not read)", false, null, "80/130 tons"]);
+  const totalHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(393, 103, 20, 20) });
+  expect("Partly covered tonnage", header(totalHidden), planet("1a - Arrakis", null));
+  const barMismatch = await scanImage(evalJs, fixture("shipments-panel.png"), {
+    edit: 'context.drawImage(canvas, 230, 110, 20, 6, 310, 110, 60, 6);',
+  });
+  expect("Tonnage that contradicts its bar", header(barMismatch), planet("1a - Arrakis", null));
+
+  // Without its title a panel of cards is not known to be the Storage Station.
+  const container = fixture("artifact-container.png");
+  const allLevel11 = Array(8).fill([11, 358]);
+  for (const top of [90, 170]) {
+    const result = await scanImage(evalJs, container, { crop: [0, top, 613, 768 - top] });
+    expect(`Container without its title, cropped at ${top}`, header(result), noTitle);
+    expect(`Cards of the container cropped at ${top}`, cards(result, "level", "boost_pct"), allLevel11);
+  }
+  const popupOnly = await scanImage(evalJs, fixture("desktop-storage.png"), { edit: fillPanel(145, 250, 245, 35) });
+  expect("PC popup is not the panel title", header(popupOnly).slice(0, 3), noTitle.slice(0, 3));
+
+  // Cover the second row at different heights, the way the game's own controls do.
+  const desktopTypes = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"];
+  const covers = {
+    game: (y) => `context.drawImage(canvas, 104, 555, 330, 100, 104, ${y}, 330, 100);`,
+    plain: (y) => `context.fillStyle = "#c6b0ff"; context.fillRect(104, ${y}, 330, 200);`,
+  };
+  for (const [kind, cover] of Object.entries(covers)) {
+    for (const scale of [1, 0.9]) {
+      for (const y of [490, 512]) {
+        const result = await scanImage(evalJs, fixture("desktop-storage.png"), { edit: cover(y), scale });
+        const label = `Desktop row two with only its pills visible (${kind} cover at ${y}, x${scale})`;
+        expect(label, cards(result, "type", "level", "row"), desktopTypes.slice(0, 4).map((type) => [type, 11, 0]));
+        expect(`${label}, hidden cards`, result.hiddenCards.map((c) => [c.row, c.col]), grid.slice(4));
+      }
+      const result = await scanImage(evalJs, fixture("desktop-storage.png"), { edit: cover(536), scale });
+      const label = `Desktop row two cut through its hexagons (${kind} cover, x${scale})`;
+      expect(label, cards(result, "type", "level", "boost_pct", "row", "clipped"),
+        desktopTypes.map((type, i) => [type, i < 4 ? 11 : 0, 358, i < 4 ? 0 : 1, i >= 4]));
+      // At 0.9 scale the level squares are 10 pixels wide, so the first row may also rely on its rings.
+      expect(`${label}, uncertain fields`, uncertain(result).slice(scale < 1 ? 4 : 0),
+        [...(scale < 1 ? [] : ["", "", "", ""]), "level", "level", "level", "level"]);
+      expect(`${label}, header`, header(result), storage("8/8 count"));
+    }
+  }
+
+  // Timer cards cut above the bottom of their ring.
+  const timedCut = await scanImage(evalJs, fixture("timed-artifact-cards.png"), { crop: [0, 0, 421, 125] });
+  expect("Timer cards cut through their hexagons", cards(timedCut, "type", "level"), [["Drone", 0], ["Shield", 0], ["Shield", 0]]);
+
+  // A row scrolled halfway under the panel header, and a shipment behind the panel footer.
+  const topCut = await scanImage(evalJs, container, { edit: fillPanel(30, 160, 550, 40) });
+  expect("Cards with cut boost pills", cards(topCut, "level", "boost_pct"),
+    Array.from({ length: 8 }, (_, i) => [11, i < 4 ? 0 : 358]));
+  expect("Uncertain fields of cards with cut boost pills", uncertain(topCut), Array.from({ length: 8 }, (_, i) => (i < 4 ? "boost" : "")));
+  const footer = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(20, 372, 570, 60) });
+  expect("Shipment with a cut boost pill", cards(footer, "type", "level", "boost_pct", "clipped"),
+    [["Transport", 11, 358, false], ["Transport", 11, 0, true]]);
+
+  if (failures.length) throw new Error("Header and uncertainty assertions failed:\n" + failures.join("\n"));
+}
+
 async function run() {
   try {
     const target = await waitForPageTarget();
@@ -940,6 +1119,7 @@ async function run() {
       }
     }
 
+    await checkHeadersAndUncertainty(evalJs);
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();
