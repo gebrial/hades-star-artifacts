@@ -72,3 +72,21 @@ If the scanner ever encounters a brand-new QS badge not yet in `qs_icons/`, it s
 ```powershell
 .\.venv\Scripts\python.exe hs_arts.py label-badge qs_icons\unknown\unknown_1_dark.png "New Tech" --delete-source
 ```
+
+## Scanner tests
+
+The tests scan sample screenshots with the web app in headless Chrome. You need Windows, Node.js 24, Chrome or Edge, and an internet connection. There is nothing to install with npm.
+
+```powershell
+node tests/run_scanner_tests.mjs
+```
+
+To run them automatically before every push, turn on the Git hook once per clone:
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+The hook tests the commits you are pushing, not your uncommitted changes, and stops the push if a test fails. In an emergency, skip it with `git push --no-verify`.
+
+GitHub also runs the tests on every push to `main` and on pull requests.
