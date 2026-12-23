@@ -143,6 +143,11 @@ async function run() {
         ]);
         const reg = await swReady;
         if (!reg || !reg.active) throw new Error("SW not active");
+        // "ready" can resolve before the worker claims this page, and an unclaimed page's POST skips the worker.
+        for (let i = 0; i < 80 && !navigator.serviceWorker.controller; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        if (!navigator.serviceWorker.controller) throw new Error("SW did not take control of the page");
 
         // Test Web Share Target POST -> 303 redirect to ?share_batch=<id>
         const fd = new FormData();
