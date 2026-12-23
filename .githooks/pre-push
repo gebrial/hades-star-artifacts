@@ -1,0 +1,63 @@
+#!/bin/sh
+# Runs the scanner tests on each commit being pushed, using a clean copy of that
+# commit so uncommitted changes in the working tree cannot affect the result.
+# Enable once per clone: git config core.hooksPath .githooks
+
+runner=tests/run_scanner_tests.mjs
+tmp=
+
+cleanup() {
+  if [ -n "$tmp" ]; then
+    rm -rf "$tmp"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+block() {
+  echo "Push blocked: $1" >&2
+  echo "In an emergency, skip this check with: git push --no-verify" >&2
+  exit 1
+}
+
+# Read every ref before testing. Each line is: local ref, local SHA, remote ref, remote SHA.
+commits=
+while read -r local_ref local_sha _ || [ -n "$local_ref" ]; do
+  case $local_sha in
+    *[!0]*) ;;
+    *) continue ;; # An all-zero SHA means the remote ref is being deleted.
+  esac
+  # Tags can point at a commit indirectly.
+  if ! commit=$(git rev-parse --verify --quiet "$local_sha^{commit}"); then
+    echo "Skipping scanner tests for $local_ref: it is not a commit." >&2
+    continue
+  fi
+  case " $commits " in
+    *" $commit "*) ;;
+    *) commits="$commits $commit" ;;
+  esac
+done
+
+for commit in $commits; do
+  short=$(git rev-parse --short "$commit")
+  found=$(git ls-tree --full-tree --name-only "$commit" -- "$runner") ||
+    block "could not read commit $short."
+  if [ -z "$found" ]; then
+    echo "Skipping scanner tests for $short: that commit does not have $runner." >&2
+    continue
+  fi
+  command -v node >/dev/null 2>&1 || block "Node.js is needed to run the scanner tests."
+
+  echo "Running scanner tests on $short..." >&2
+  tmp=$(mktemp -d) || block "could not create a temporary folder."
+  mkdir "$tmp/tree" &&
+    git -c core.autocrlf=false archive --format=tar "$commit" >"$tmp/commit.tar" &&
+    (cd "$tmp/tree" && tar -xf ../commit.tar) ||
+    block "could not extract commit $short."
+  (cd "$tmp/tree" && node "$runner") </dev/null >&2 ||
+    block "the scanner tests failed for $short."
+  cleanup
+  tmp=
+done
+
+exit 0
