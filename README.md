@@ -87,6 +87,6 @@ To run them automatically before every push, turn on the Git hook once per clone
 git config core.hooksPath .githooks
 ```
 
-The hook tests the commits you are pushing, not your uncommitted changes, and stops the push if a test fails. In an emergency, skip it with `git push --no-verify`.
+The hook tests the commits you are pushing, not your uncommitted changes, and stops the push if a test fails. In an emergency, skip it with `git push --no-verify`. Older branches that don't have the `.githooks` folder yet are pushed without a check.
 
 GitHub also runs the tests on every push to `main` and on pull requests.

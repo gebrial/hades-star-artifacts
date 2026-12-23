@@ -9,7 +9,7 @@ import path from "node:path";
 
 const BASE_URL = process.argv[2] || "http://localhost:8080/";
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
-// The older Android samples are optional local files. The checked-in fixtures are required.
+// Skipped here when missing, but run_scanner_tests.mjs requires them.
 const OPTIONAL_SAMPLES = [
   "23305_arrakis.png",
   "23304_arrakis_1.png",
@@ -857,7 +857,8 @@ async function run() {
   }
 }
 
-run().catch((err) => {
+// Without await, Node exits with 0 if Chrome dies mid-test and its replies never arrive.
+await run().catch((err) => {
   console.error("TEST FAILED:", err);
   process.exit(1);
 });
