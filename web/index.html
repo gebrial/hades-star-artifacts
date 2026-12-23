@@ -123,11 +123,14 @@
       padding: 0;
     }
 
-    .options {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    .result-details { margin-top: 12px; }
+    .result-details summary { cursor: pointer; color: var(--accent); }
+    .post-options {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
       gap: 12px;
-      margin-top: 16px;
+      margin-top: 10px;
     }
     label.field {
       display: flex;
@@ -136,7 +139,7 @@
       font-size: 0.84rem;
       color: var(--muted);
     }
-    input[type="text"], select, textarea {
+    select, textarea {
       background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -145,7 +148,7 @@
       font: inherit;
       font-size: 0.92rem;
     }
-    input[type="text"]:focus, select:focus, textarea:focus {
+    select:focus, textarea:focus {
       outline: 2px solid var(--accent);
       outline-offset: -1px;
     }
@@ -180,15 +183,6 @@
     .btn-ok {
       background: var(--ok);
       color: #062114;
-    }
-    .checkbox-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.86rem;
-      color: var(--muted);
-      margin-left: auto;
-      cursor: pointer;
     }
 
     .status {
@@ -288,36 +282,9 @@
 
       <div id="thumbs" class="thumbs"></div>
 
-      <div class="options">
-        <label class="field">
-          Format style
-          <select id="style">
-            <option value="scannable" selected>Scannable (emoji list)</option>
-            <option value="table">Table (aligned columns)</option>
-            <option value="compact">Compact (1 line per level)</option>
-          </select>
-        </label>
-        <label class="field">
-          WTB / Want (optional)
-          <input id="want" type="text" placeholder="e.g. Lvl 11 Weapon (1:1)" />
-        </label>
-        <label class="field">
-          IGN (optional)
-          <input id="ign" type="text" placeholder="Your in-game name" />
-        </label>
-        <label class="field">
-          Extra note (optional)
-          <input id="note" type="text" placeholder="e.g. DM to trade" />
-        </label>
-      </div>
-
       <div class="actions">
         <button id="scanBtn" class="btn btn-primary" disabled>Scan Artifacts</button>
         <button id="clearBtn" class="btn btn-secondary" disabled>Clear</button>
-        <label class="checkbox-label">
-          <input id="includeDebug" type="checkbox" checked />
-          Include verification overlays
-        </label>
       </div>
 
       <div id="status" class="status"></div>
@@ -329,8 +296,24 @@
         <button id="copyBtn" class="btn btn-ok">Copy for Discord</button>
       </div>
       <textarea id="discordOutput" class="discord-box"></textarea>
-
-      <div id="planetResults"></div>
+      <details class="result-details">
+        <summary>Customize Discord post</summary>
+        <div class="post-options">
+          <label class="field">
+            Format style
+            <select id="style">
+              <option value="scannable" selected>Scannable (emoji list)</option>
+              <option value="table">Table (aligned columns)</option>
+              <option value="compact">Compact (1 line per level)</option>
+            </select>
+          </label>
+        </div>
+      </details>
+      <div id="scanWarnings"></div>
+      <details class="result-details">
+        <summary>Review scan</summary>
+        <div id="planetResults"></div>
+      </details>
     </section>
   </div>
 
@@ -345,13 +328,10 @@
     const totalCountEl = document.getElementById("totalCount");
     const discordOutput = document.getElementById("discordOutput");
     const copyBtn = document.getElementById("copyBtn");
+    const scanWarnings = document.getElementById("scanWarnings");
     const planetResults = document.getElementById("planetResults");
 
     const styleEl = document.getElementById("style");
-    const wantEl = document.getElementById("want");
-    const ignEl = document.getElementById("ign");
-    const noteEl = document.getElementById("note");
-    const includeDebugEl = document.getElementById("includeDebug");
 
     let queuedFiles = [];
     let lastAggregated = null;
@@ -471,9 +451,6 @@
         discordOutput.value = "No artifacts detected.";
         return;
       }
-      const ign = ignEl.value.trim();
-      const want = wantEl.value.trim();
-      const note = noteEl.value.trim();
       const style = styleEl.value;
 
       if (style === "table") {
@@ -489,11 +466,9 @@
         const padRow = (cols) => cols.map((c, i) => (i === 0 ? c.padStart(widths[i]) : c.padEnd(widths[i]))).join("  ");
         const sep = widths.map((w) => "─".repeat(w)).join("  ");
         const lines = [
-          `### WTS Artifacts (${total})${ign ? ` — IGN: \`${ign}\`` : ""}`,
+          `### WTS Artifacts (${total})`,
           "```", padRow(headers), sep, ...rows.map(padRow), "```",
         ];
-        if (want) lines.push(`**WTB:** ${want}`);
-        if (note) lines.push(note);
         discordOutput.value = lines.join("\n");
         return;
       }
@@ -506,30 +481,24 @@
       const levels = Array.from(byLevel.keys()).sort((a, b) => b - a);
       const lines = [];
       if (style === "compact") {
-        lines.push(`**[WTS] Artifacts (${total} total)**${ign ? ` — IGN: \`${ign}\`` : ""}`);
+        lines.push(`**[WTS] Artifacts (${total} total)**`);
         for (const lvl of levels) {
           const items = byLevel.get(lvl);
           lines.push(`• **${lvl > 0 ? `Lvl ${lvl}` : "Other"}:** ${items.map(formatItem).join(", ")}`);
         }
-        if (want) lines.push(`**[WTB]** ${want}`);
-        if (note) lines.push(note);
         discordOutput.value = lines.join("\n");
         return;
       }
 
-      lines.push(`### WTS Artifacts (${total})${ign ? ` — IGN: \`${ign}\`` : ""}`);
+      lines.push(`### WTS Artifacts (${total})`);
       levels.forEach((lvl, idx) => {
         if (idx > 0) lines.push("");
         lines.push(`**${lvl > 0 ? `Lvl ${lvl}` : "Other"}**`);
         for (const it of byLevel.get(lvl)) lines.push(formatScannableLine(it));
       });
-      if (want || note) lines.push("");
-      if (want) lines.push(`**WTB:** ${want}`);
-      if (note) lines.push(note);
       discordOutput.value = lines.join("\n");
     }
 
-    [styleEl, wantEl, ignEl, noteEl].forEach((el) => el.addEventListener("input", reformatDiscordMessage));
     styleEl.addEventListener("change", reformatDiscordMessage);
 
     scanBtn.addEventListener("click", async () => {
@@ -541,10 +510,6 @@
       const form = new FormData();
       for (const f of queuedFiles) form.append("files", f, f.name);
       form.append("style", styleEl.value);
-      form.append("want", wantEl.value);
-      form.append("ign", ignEl.value);
-      form.append("note", noteEl.value);
-      form.append("include_debug", includeDebugEl.checked ? "true" : "false");
 
       try {
         const resp = await fetch("/api/scan", { method: "POST", body: form });
@@ -568,7 +533,8 @@
     });
 
     function renderPlanets(files) {
-      planetResults.innerHTML = "";
+      scanWarnings.replaceChildren();
+      planetResults.replaceChildren();
       for (const f of files) {
         const card = document.createElement("div");
         card.className = "planet-card";
@@ -581,16 +547,12 @@
         `;
         card.appendChild(head);
 
-        if (f.error) {
-          const p = document.createElement("div");
-          p.className = "status error";
-          p.textContent = f.error;
-          card.appendChild(p);
-        } else if (f.artifacts.length === 0) {
-          const p = document.createElement("div");
-          p.className = "planet-meta";
-          p.textContent = "No artifacts detected in this screenshot.";
-          card.appendChild(p);
+        if (f.error || f.artifacts.length === 0) {
+          const warning = document.createElement("div");
+          warning.className = "status error";
+          warning.textContent = `${f.filename}: ${f.error || "No artifacts detected in this screenshot."}`;
+          scanWarnings.appendChild(warning);
+          if (!f.debug_image) continue;
         } else {
           const table = document.createElement("table");
           table.innerHTML = `

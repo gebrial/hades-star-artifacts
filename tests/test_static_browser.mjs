@@ -212,6 +212,25 @@ async function run() {
     if (!finalStatus.startsWith("Done")) {
       throw new Error(`Expected Done status, got: "${finalStatus}"`);
     }
+    await evalJs(`
+      (() => {
+        const format = document.getElementById("style");
+        const credit = document.getElementById("includeCredit");
+        const customize = format.closest("details");
+        const review = document.getElementById("planetResults").closest("details");
+        if (!customize || customize.open || !review || review.open ||
+            credit.closest("details") !== customize || !review.querySelector(".debug-details img") ||
+            document.querySelector("#want, #ign, #note, #includeDebug")) {
+          throw new Error("Unexpected scan results layout");
+        }
+        customize.querySelector("summary").click();
+        format.value = "table";
+        format.dispatchEvent(new Event("change"));
+        if (!customize.open || !document.getElementById("discordOutput").value.includes("QS Tech")) {
+          throw new Error("Changing the Discord format did not update the post");
+        }
+      })()
+    `);
     const transportRows = Array.from({ length: 2 }, () => ["Transport", "Lvl 11", "+358%", "\u2014"]);
     const desktopStorageRows = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
       .map((type) => [type, "Lvl 11", "+358%", "\u2014"]);
@@ -304,6 +323,16 @@ async function run() {
         canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         bitmap.close();
         const scaled = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        const blankCanvas = document.createElement("canvas");
+        const blankContext = blankCanvas.getContext("2d");
+        blankContext.fillStyle = "white";
+        blankContext.fillRect(0, 0, blankCanvas.width, blankCanvas.height);
+        const blank = await new Promise((resolve) => blankCanvas.toBlob(resolve, "image/png"));
+        const upload = new DataTransfer();
+        upload.items.add(new File([blank], "blank.png", { type: "image/png" }));
+        const fileInput = document.getElementById("fileInput");
+        fileInput.files = upload.files;
+        fileInput.dispatchEvent(new Event("change"));
         const clipboardData = new DataTransfer();
         clipboardData.items.add(new File([scaled], "image.png", { type: "image/png" }));
         window.dispatchEvent(new ClipboardEvent("paste", { clipboardData }));
@@ -323,6 +352,14 @@ async function run() {
     if (!pasteStatus.startsWith("Done") || JSON.stringify(pastedRows) !== JSON.stringify(desktopStorageRows)) {
       throw new Error("Resized desktop clipboard scan failed: " + pasteStatus + " " + JSON.stringify(pastedRows));
     }
+    const visibleWarning = await evalJs(`
+      (() => {
+        const warning = document.querySelector("#scanWarnings .status.error");
+        return warning?.checkVisibility() &&
+          warning.textContent === "blank.png: No artifacts detected in this screenshot.";
+      })()
+    `);
+    if (!visibleWarning) throw new Error("Expected a visible warning for the blank screenshot");
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();

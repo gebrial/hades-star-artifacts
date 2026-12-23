@@ -1,5 +1,5 @@
 const SHELL_CACHE_PREFIX = "hs-artifacts-shell-";
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v9`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v10`;
 const SHARE_CACHE = "hs-artifacts-shared-v1";
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 

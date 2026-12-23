@@ -138,14 +138,17 @@
       line-height: 1; font-size: 0.85rem; padding: 0;
     }
 
-    .options {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    .result-details { margin-top: 12px; }
+    .result-details summary { cursor: pointer; color: var(--accent); }
+    .post-options {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       gap: 12px;
-      margin-top: 16px;
+      margin-top: 10px;
     }
     label.field { display: flex; flex-direction: column; gap: 5px; font-size: 0.84rem; color: var(--muted); }
-    input[type="text"], select, textarea {
+    select, textarea {
       background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -154,7 +157,7 @@
       font: inherit;
       font-size: 0.92rem;
     }
-    input[type="text"]:focus, select:focus, textarea:focus {
+    select:focus, textarea:focus {
       outline: 2px solid var(--accent);
       outline-offset: -1px;
     }
@@ -172,7 +175,8 @@
     .btn-ok { background: var(--ok); color: #062114; }
     .checkbox-label {
       display: inline-flex; align-items: center; gap: 6px;
-      font-size: 0.86rem; color: var(--muted); margin-left: auto; cursor: pointer;
+      align-self: flex-end; padding-block: 9px;
+      font-size: 0.86rem; color: var(--muted); cursor: pointer;
     }
 
     .status { margin-top: 10px; font-size: 0.88rem; color: var(--muted); }
@@ -281,40 +285,9 @@
 
       <div id="thumbs" class="thumbs"></div>
 
-      <div class="options">
-        <label class="field">
-          Format style
-          <select id="style">
-            <option value="scannable" selected>Scannable (emoji list)</option>
-            <option value="table">Table (aligned columns)</option>
-            <option value="compact">Compact (1 line per level)</option>
-          </select>
-        </label>
-        <label class="field">
-          WTB / Want (optional)
-          <input id="want" type="text" placeholder="e.g. Lvl 11 Weapon (1:1)" />
-        </label>
-        <label class="field">
-          IGN (optional)
-          <input id="ign" type="text" placeholder="Your in-game name" />
-        </label>
-        <label class="field">
-          Extra note (optional)
-          <input id="note" type="text" placeholder="e.g. DM to trade" />
-        </label>
-      </div>
-
       <div class="actions">
         <button id="scanBtn" class="btn btn-primary" disabled>Scan Artifacts</button>
         <button id="clearBtn" class="btn btn-secondary" disabled>Clear</button>
-        <label class="checkbox-label">
-          <input id="includeDebug" type="checkbox" checked />
-          Verification overlays
-        </label>
-        <label class="checkbox-label" style="margin-left: 8px;" title="Adds a tiny Discord subtext link at the bottom of the copied trade post">
-          <input id="includeCredit" type="checkbox" />
-          Include tool link
-        </label>
       </div>
 
       <div id="status" class="status">Loading 60 HadesSpace QS module icons...</div>
@@ -330,7 +303,28 @@
       </div>
       <textarea id="discordOutput" class="discord-box"></textarea>
       <div id="reportHint" class="report-hint hidden"></div>
-      <div id="planetResults"></div>
+      <details class="result-details">
+        <summary>Customize Discord post</summary>
+        <div class="post-options">
+          <label class="field">
+            Format style
+            <select id="style">
+              <option value="scannable" selected>Scannable (emoji list)</option>
+              <option value="table">Table (aligned columns)</option>
+              <option value="compact">Compact (1 line per level)</option>
+            </select>
+          </label>
+          <label class="checkbox-label" title="Adds a tiny Discord subtext link at the bottom of the copied trade post">
+            <input id="includeCredit" type="checkbox" />
+            Include tool link
+          </label>
+        </div>
+      </details>
+      <div id="scanWarnings"></div>
+      <details class="result-details">
+        <summary>Review scan</summary>
+        <div id="planetResults"></div>
+      </details>
     </section>
 
     <footer class="info-footer">
@@ -373,13 +367,10 @@
     const copyBtn = document.getElementById("copyBtn");
     const reportBtn = document.getElementById("reportBtn");
     const reportHint = document.getElementById("reportHint");
+    const scanWarnings = document.getElementById("scanWarnings");
     const planetResults = document.getElementById("planetResults");
 
     const styleEl = document.getElementById("style");
-    const wantEl = document.getElementById("want");
-    const ignEl = document.getElementById("ign");
-    const noteEl = document.getElementById("note");
-    const includeDebugEl = document.getElementById("includeDebug");
     const includeCreditEl = document.getElementById("includeCredit");
     const installBtn = document.getElementById("installBtn");
 
@@ -578,14 +569,10 @@
       if (!lastAggregated) return;
       discordOutput.value = formatDiscordMessage(lastAggregated, {
         style: styleEl.value,
-        want: wantEl.value,
-        ign: ignEl.value,
-        note: noteEl.value,
         includeCredit: includeCreditEl.checked,
       });
     }
 
-    [styleEl, wantEl, ignEl, noteEl].forEach((el) => el.addEventListener("input", reformat));
     styleEl.addEventListener("change", reformat);
     includeCreditEl.addEventListener("change", () => {
       try {
@@ -619,7 +606,6 @@
           const f = batch[i];
           statusEl.textContent = `Scanning ${i + 1}/${batch.length}: ${f.name}...`;
           const res = await scanScreenshotFile(f, qsTemplates, {
-            includeDebug: includeDebugEl.checked,
             onProgress: (msg) => { statusEl.textContent = msg; },
           });
           results.push(res);
@@ -653,7 +639,8 @@
     }
 
     function renderPlanets(files) {
-      planetResults.innerHTML = "";
+      scanWarnings.replaceChildren();
+      planetResults.replaceChildren();
       for (const f of files) {
         const card = document.createElement("div");
         card.className = "planet-card";
@@ -664,10 +651,11 @@
           </div>
         `;
         if (!f.artifacts.length) {
-          const p = document.createElement("div");
-          p.className = "planet-meta";
-          p.textContent = "No artifacts detected in this screenshot.";
-          card.appendChild(p);
+          const warning = document.createElement("div");
+          warning.className = "status error";
+          warning.textContent = `${f.filename}: No artifacts detected in this screenshot.`;
+          scanWarnings.appendChild(warning);
+          if (!f.debugImage) continue;
         } else {
           const table = document.createElement("table");
           table.innerHTML = `
