@@ -3,6 +3,12 @@ __pycache__/
 *.py[cod]
 debug_out/
 qs_icons/unknown/
-samples/
+# Personal screenshots stay private. Only these five are approved for the public repo.
+**/samples/*
+!/samples/23303_gauss_1.png
+!/samples/23304_arrakis_1.png
+!/samples/23305_arrakis.png
+!/samples/23309_storage_station.png
+!/samples/23311_storage_scrolled.png
 *.egg-info/
 .pytest_cache/
