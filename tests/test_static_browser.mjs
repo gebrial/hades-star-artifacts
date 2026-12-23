@@ -66,7 +66,7 @@ function sleep(ms) {
 }
 
 async function waitForPageTarget() {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 120; i++) {
     try {
       // Chrome writes the port it picked to the first line of this file in its own profile
       const [port] = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8").split("\n");

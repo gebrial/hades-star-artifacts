@@ -6,14 +6,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
 const DOCS_ROOT = path.join(PROJECT_ROOT, "docs");
 const TEST_FILE = path.join(import.meta.dirname, "test_static_browser.mjs");
-const CHROME_DEBUG_PORT = 9234; // Fixed in test_static_browser.mjs.
 const TIMEOUT_MS = Number(process.env.SCANNER_TEST_TIMEOUT_MS) || 5 * 60 * 1000;
 
 // test_static_browser.mjs silently skips these when they are missing, so require them here.
@@ -37,19 +35,6 @@ const MIME_TYPES = {
   ".xml": "application/xml; charset=utf-8",
 };
 
-function portInUse(port) {
-  return new Promise((resolve) => {
-    const socket = net.connect({ host: "127.0.0.1", port });
-    const finish = (inUse) => {
-      socket.destroy();
-      resolve(inUse);
-    };
-    socket.setTimeout(5000, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-
 function serveDocs(req, res) {
   const reply = (status, headers = {}, body = "") => {
     res.writeHead(status, { "Cache-Control": "no-store", ...headers });
@@ -70,7 +55,7 @@ function serveDocs(req, res) {
 
 function killTree(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  // Killing only the test process would leave its Chrome running and holding the debug port.
+  // Killing only the test process would leave its Chrome running.
   if (process.platform === "win32") {
     spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
   } else {
@@ -125,12 +110,6 @@ async function main() {
   );
   if (missing.length) {
     throw new Error(`Missing required screenshots in samples/: ${missing.join(", ")}`);
-  }
-  if (await portInUse(CHROME_DEBUG_PORT)) {
-    throw new Error(
-      `Port ${CHROME_DEBUG_PORT} is already in use, probably by another scanner test run. ` +
-        "Wait for it to finish, or close the leftover headless Chrome, then try again."
-    );
   }
 
   const server = http.createServer(serveDocs);
