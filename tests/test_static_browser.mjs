@@ -547,6 +547,8 @@ async function run() {
       post: document.getElementById("discordOutput").value,
       count: document.getElementById("totalCount").textContent,
       kept: document.getElementById("keptSummary").textContent,
+      open: document.getElementById("lookingFor").open,
+      summary: document.getElementById("lookingForSummary").textContent,
       pressed: Array.from(document.querySelectorAll('.pick[aria-pressed="true"]'), (b) => b.dataset.key),
       limits: ["wantMinLevel", "wantMaxLevel", "wantMinBoost"].map((id) => document.getElementById(id).value),
       stored: localStorage.getItem("hs_looking_for"),
@@ -593,7 +595,8 @@ async function run() {
         const picker = document.getElementById("lookingFor");
         const picks = Array.from(picker.querySelectorAll(".pick"));
         return {
-          visible: picker.checkVisibility() && !picker.closest("details"),
+          summaryVisible: picker.querySelector("summary").checkVisibility(),
+          folded: !picker.open && !picks.some((b) => b.checkVisibility()),
           abovePost: Boolean(picker.compareDocumentPosition(document.getElementById("discordOutput")) & 4),
           picks: picks.length,
           names: new Set(picks.map((b) => b.getAttribute("aria-label") || b.textContent)).size,
@@ -601,11 +604,14 @@ async function run() {
         };
       })()
     `);
-    if (JSON.stringify(layout) !== JSON.stringify({ visible: true, abovePost: true, picks: 30, names: 30, icons: 12 })) {
+    if (JSON.stringify(layout) !== JSON.stringify({ summaryVisible: true, folded: true, abovePost: true, picks: 30, names: 30, icons: 12 })) {
       throw new Error("Unexpected picker layout: " + JSON.stringify(layout));
     }
 
-    await expectPicker("no picks", { post: yellowPost, count: "8", kept: "", pressed: [], limits: ["0", "0", ""] });
+    const openPicker = () => evalJs('document.querySelector("#lookingFor > summary").click()');
+    await openPicker();
+    await expectPicker("no picks", {
+      open: true, summary: "nothing picked yet", post: yellowPost, count: "8", kept: "", pressed: [], limits: ["0", "0", ""] });
     await setField("wantMinLevel", 10, "change");
     await setField("wantMinBoost", 300, "input");
     await expectPicker("limits only", { post: yellowPost, count: "8", kept: "" });
@@ -615,6 +621,8 @@ async function run() {
       count: "5",
       kept: "Keeping 3 artifacts you are looking for out of this post.",
       pressed: ["Shield", "Dark:DecoyDrone"],
+      open: true,
+      summary: "Shield, Dark Decoy Drone (Lvl 10+, +300% or more)",
     });
     const pickedPost = (await pickerState()).post;
     if (!pickedPost.startsWith("### WTS Artifacts (5)\n") || pickedPost.includes("× 🔵") || !pickedPost.endsWith(
@@ -638,7 +646,8 @@ async function run() {
     // Picks survive a reload and apply to the next scan
     await send("Page.enable");
     await reload();
-    await expectPicker("reload", { pressed: ["Dark:DecoyDrone"], limits: ["9", "9", "300"] });
+    await expectPicker("reload", {
+      open: false, summary: "Dark Decoy Drone (Lvl 9, +300% or more)", pressed: ["Dark:DecoyDrone"], limits: ["9", "9", "300"] });
     const { root: newRoot } = await send("DOM.getDocument");
     const { nodeId: newInput } = await send("DOM.querySelector", { nodeId: newRoot.nodeId, selector: "#fileInput" });
     await send("DOM.setFileInputFiles", {
@@ -655,6 +664,8 @@ async function run() {
       post: "**WTB** (Lvl 9, +300% or more)\n• 🔵 **Shield**\n• 🟠 ⬛ Dark **Decoy Drone**",
     });
 
+    await openPicker();
+
     // Comfortable tap targets and no sideways overflow on a narrow phone
     await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, deviceScaleFactor: 2, mobile: true });
     await sleep(300);
@@ -662,17 +673,25 @@ async function run() {
       ({
         width: innerWidth,
         scrollWidth: document.documentElement.scrollWidth,
-        bad: Array.from(document.querySelectorAll("#lookingFor button, #lookingFor select, #lookingFor input"))
+        bad: Array.from(document.querySelectorAll("#lookingFor summary, #lookingFor button, #lookingFor select, #lookingFor input"))
           .filter((el) => {
             const box = el.getBoundingClientRect();
             const card = el.closest(".pick-group, #lookingFor").getBoundingClientRect();
             return box.height < 44 || box.width < 44 || box.right > card.right + 0.5 || el.scrollWidth > el.clientWidth + 1;
           })
-          .map((el) => el.id || el.dataset.key),
+          .map((el) => el.id || el.dataset.key || el.tagName),
       })
     `);
     if (narrow.width !== 360 || narrow.scrollWidth > 360 || narrow.bad.length) {
       throw new Error("Picker does not fit a 360px screen: " + JSON.stringify(narrow));
+    }
+    if (process.env.SCREENSHOT_DIR) {
+      for (const name of ["open", "folded"]) {
+        if (name === "folded") await openPicker(); // toggles it shut
+        const { data } = await send("Page.captureScreenshot", { captureBeyondViewport: true });
+        fs.writeFileSync(path.join(process.env.SCREENSHOT_DIR, `picker-phone-${name}.png`), Buffer.from(data, "base64"));
+      }
+      await openPicker();
     }
     await send("Emulation.clearDeviceMetricsOverride");
 
@@ -735,6 +754,7 @@ async function run() {
     await sleep(300);
     await evalJs('document.getElementById("scanBtn").click()');
     await waitForScan();
+    await openPicker();
     if (!await evalJs('document.getElementById("pickError").checkVisibility()')) {
       throw new Error("The picker does not show that the boost list failed to load");
     }

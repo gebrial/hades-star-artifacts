@@ -148,8 +148,14 @@
       margin-top: 10px;
     }
     .looking-for { margin-bottom: 18px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
-    .looking-for .planet-head { margin-bottom: 4px; }
-    .looking-for h2 { margin: 0; font-size: 0.98rem; font-weight: 600; }
+    .looking-for > summary {
+      min-height: 44px; padding: 10px 12px; cursor: pointer; line-height: 1.45; overflow-wrap: anywhere;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .looking-for > summary:hover { border-color: var(--accent); }
+    .looking-for > summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    #lookingForSummary { color: var(--muted); font-size: 0.9rem; }
+    .looking-for .planet-head { margin: 10px 0 0; flex-wrap: nowrap; }
     .looking-for .btn-secondary { min-height: 44px; }
     .pick-hint { margin: 0; font-size: 0.86rem; color: var(--muted); }
     .pick-groups {
@@ -333,12 +339,12 @@
     </section>
 
     <section id="resultSection" class="card hidden">
-      <div id="lookingFor" class="looking-for" role="group" aria-labelledby="lookingForTitle">
+      <details id="lookingFor" class="looking-for">
+        <summary><strong>Looking for:</strong> <span id="lookingForSummary"></span></summary>
         <div class="planet-head">
-          <h2 id="lookingForTitle">Looking for</h2>
+          <p class="pick-hint">Tap what you want. It is added to your post, and any you already have are kept out of it.</p>
           <button id="clearPicksBtn" class="btn btn-secondary btn-sm" type="button" aria-label="Clear looking for">Clear</button>
         </div>
-        <p class="pick-hint">Tap what you want. It is added to your post, and any you already have are kept out of it.</p>
         <div id="pickGroups" class="pick-groups"></div>
         <div id="pickError" class="status error hidden">Could not load the QS boost list, so boost picks are not applied. Reload the page to try again.</div>
         <div class="pick-limits">
@@ -346,7 +352,7 @@
           <label class="field">Max level <select id="wantMaxLevel"></select></label>
           <label class="field">Min boost % <input id="wantMinBoost" type="number" inputmode="numeric" min="0" max="999" step="1" placeholder="Any" /></label>
         </div>
-      </div>
+      </details>
       <div class="planet-head">
         <div class="planet-title">Discord Trade Message (<span id="totalCount">0</span> artifacts)</div>
         <div class="result-actions">
@@ -409,6 +415,7 @@
       aggregateArtifacts,
       formatDiscordMessage,
       splitOffers,
+      describeLookingFor,
       normalizeLookingFor,
       loadQsBoosts,
       LOOKING_FOR_TYPES,
@@ -436,6 +443,7 @@
     const includeCreditEl = document.getElementById("includeCredit");
     const pickGroups = document.getElementById("pickGroups");
     const pickError = document.getElementById("pickError");
+    const lookingForSummary = document.getElementById("lookingForSummary");
     const clearPicksBtn = document.getElementById("clearPicksBtn");
     const wantMinLevelEl = document.getElementById("wantMinLevel");
     const wantMaxLevelEl = document.getElementById("wantMaxLevel");
@@ -704,7 +712,13 @@
       syncPicker();
     }
 
+    // The saved picks, with boost keys swapped for their boost list entries
+    function currentPicks() {
+      return { ...lookingFor, boosts: (qsBoosts || []).filter((b) => lookingFor.boosts.includes(b.key)) };
+    }
+
     function syncPicker() {
+      lookingForSummary.textContent = describeLookingFor(currentPicks()) || "nothing picked yet";
       for (const btn of pickGroups.querySelectorAll(".pick")) {
         btn.setAttribute("aria-pressed", String(lookingFor[btn.dataset.field].includes(btn.dataset.key)));
       }
@@ -767,10 +781,7 @@
 
     function reformat() {
       if (!lastAggregated) return;
-      const picks = {
-        ...lookingFor,
-        boosts: (qsBoosts || []).filter((b) => lookingFor.boosts.includes(b.key)),
-      };
+      const picks = currentPicks();
       const { offered, kept, unrecognised } = splitOffers(lastAggregated, picks, qsBoosts || []);
       totalCountEl.textContent = offered.reduce((a, b) => a + b.qty, 0);
       renderKept(kept, unrecognised);

@@ -1488,6 +1488,16 @@ function formatWantedLimits({ minLevel = 0, maxLevel = 0, minBoost = 0 }) {
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
+function wantedNames({ types = [], boosts = [] }) {
+  return [...types, ...boosts.map((b) => `${b.polarity} ${b.tech}`)];
+}
+
+// One-line summary of the picks for the page; empty when nothing is picked.
+export function describeLookingFor(lookingFor) {
+  const names = wantedNames(lookingFor);
+  return names.length ? names.join(", ") + formatWantedLimits(lookingFor) : "";
+}
+
 function formatWtbLines(lookingFor, style) {
   const { types = [], boosts = [] } = lookingFor;
   if (!types.length && !boosts.length) return [];
@@ -1499,7 +1509,7 @@ function formatWtbLines(lookingFor, style) {
       ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} **${b.tech}**`),
     ];
   }
-  const names = [...types, ...boosts.map((b) => `${b.polarity} ${b.tech}`)];
+  const names = wantedNames(lookingFor);
   if (style === "compact") return [`**[WTB]**${limits} ${names.join(", ")}`];
   return [`**WTB**${limits}`, ...names.map((name) => `• ${name}`)];
 }
