@@ -444,7 +444,7 @@ async function run() {
           return { ...state, boosts: boosts.filter((b) => state.boosts.includes(b.key)) };
         };
         const label = (a) => [a.type, a.qs_polarity, a.qs_tech, a.level].filter(Boolean).join(" ");
-        const keptBy = (items, picks) => splitOffers(items, picks).kept.map(label);
+        const keptBy = (items, picks) => splitOffers(items, picks, boosts).kept.map(label);
 
         check("24 boosts", boosts.length, 24);
         check("12 Light boosts", boosts.filter((b) => b.polarity === "Light").length, 12);
@@ -455,7 +455,7 @@ async function run() {
         const held = [art("Weapon"), art("Weapon", "Dark", "Laser", 2, 10), art("Miner", "Light", "Crunch")];
         const items = [decoy, ...held, shield];
         const picks = pick(["Weapon"], ["Light:Crunch", "Dark:Laser"], { minLevel: 10, maxLevel: 11, minBoost: 300 });
-        const { offered, kept, unrecognised } = splitOffers(items, picks);
+        const { offered, kept, unrecognised } = splitOffers(items, picks, boosts);
         check("kept", kept, held);
         check("nothing unrecognised", unrecognised, []);
         const post = (list, style, lookingFor, includeCredit) =>
@@ -519,9 +519,17 @@ async function run() {
         check("Transport keeps Trade", keptBy(legacy, pick(["Transport"], [])), ["Trade 11"]);
         check("unrecognised Support", keptBy(legacy, pick([], ["Dark:Fortify"])), ["Support Light Unknown 11"]);
         const unknown = [art("Weapon", "Dark", "Unknown"), art("Weapon", "Light", null), art("Drone", "Dark", "Unknown"), art("Weapon")];
-        const split = splitOffers(unknown, pick([], ["Dark:Laser"]));
+        const split = splitOffers(unknown, pick([], ["Dark:Laser"]), boosts);
         check("unrecognised kept", split.kept, unknown.slice(0, 2));
         check("unrecognised flagged", split.unrecognised, unknown.slice(0, 2));
+        // A badge read as a tech its type has no QS boost for is a misread too
+        const misread = [art("Weapon", "Dark", "Battery"), art("Weapon", "Dark", "Decoy Drone")];
+        const readable = [art("Weapon", "Dark", "Rocket Launcher"), art("Drone", "Dark", "Battery")];
+        const misreadSplit = splitOffers([...misread, ...readable], pick([], ["Dark:Laser"]), boosts);
+        check("misread flagged", misreadSplit.unrecognised, misread);
+        check("misread offers the rest", misreadSplit.offered, readable);
+        const wrongType = splitOffers([art("Drone", "Dark", "Laser")], pick([], ["Dark:Laser"]), boosts);
+        check("right tech on a misread type", [wrongType.kept.length, wrongType.unrecognised.length], [1, 0]);
         check("unrecognised offered without picks", keptBy(unknown, pick([], [])), []);
 
         const empty = { types: [], boosts: [], minLevel: 0, maxLevel: 0, minBoost: 0 };
@@ -568,12 +576,12 @@ async function run() {
       }
       if (!status.startsWith("Done")) throw new Error("Scan for the picker test failed: " + status);
     };
-    const reload = async () => {
+    const reload = async (pickCount = 30) => {
       await evalJs("window.beforeReload = true");
       await send("Page.reload");
       for (let i = 0; i < 80; i++) {
         await sleep(250);
-        const ready = await evalJs(`!window.beforeReload && document.querySelectorAll(".pick").length === 30 &&
+        const ready = await evalJs(`!window.beforeReload && document.querySelectorAll(".pick").length === ${pickCount} &&
           document.getElementById("status").textContent.includes("Ready")`).catch(() => false);
         if (ready) return;
       }
@@ -618,6 +626,15 @@ async function run() {
     await clickPick("Shield");
     await expectPicker("unpicked", { count: "8", kept: "", pressed: ["Dark:DecoyDrone"] });
 
+    // The boost field keeps what is being typed until it loses focus
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await evalJs('document.getElementById("wantMinBoost").focus()');
+    await setField("wantMinBoost", 1000, "input");
+    await expectPicker("typing a boost", { limits: ["9", "9", "1000"] });
+    await evalJs('document.getElementById("wantMinBoost").blur()');
+    await expectPicker("typed boost", { limits: ["9", "9", "999"] });
+    await setField("wantMinBoost", 300, "input");
+
     // Picks survive a reload and apply to the next scan
     await send("Page.enable");
     await reload();
@@ -659,7 +676,10 @@ async function run() {
     }
     await send("Emulation.clearDeviceMetricsOverride");
 
-    await evalJs('document.getElementById("clearPicksBtn").click()');
+    await evalJs(`
+      document.getElementById("wantMinBoost").focus();
+      document.getElementById("clearPicksBtn").click();
+    `);
     await expectPicker("clear", { count: "3", kept: "", pressed: [], limits: ["0", "0", ""] });
     if ((await pickerState()).post.includes("WTB")) throw new Error("Clear left a WTB section in the post");
 
@@ -696,17 +716,52 @@ async function run() {
       }
     }
 
-    // Everything the picker loads is precached for offline use
+    // If the boost list fails to load, saved boost picks are kept and the page says they are not applied
+    await evalJs(`localStorage.setItem("hs_looking_for", '{"boosts":["Dark:DecoyDrone"]}')`);
+    const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `{
+        const realFetch = window.fetch;
+        window.fetch = (url, ...rest) => String(url).includes("qs_icons/manifest.json")
+          ? Promise.resolve(new Response("", { status: 500 })) : realFetch(url, ...rest);
+      }`,
+    });
+    await reload(6);
+    const { root: failRoot } = await send("DOM.getDocument");
+    const { nodeId: failInput } = await send("DOM.querySelector", { nodeId: failRoot.nodeId, selector: "#fileInput" });
+    await send("DOM.setFileInputFiles", {
+      nodeId: failInput,
+      files: [path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png")],
+    });
+    await sleep(300);
+    await evalJs('document.getElementById("scanBtn").click()');
+    await waitForScan();
+    if (!await evalJs('document.getElementById("pickError").checkVisibility()')) {
+      throw new Error("The picker does not show that the boost list failed to load");
+    }
+    await clickPick("Shield");
+    await expectPicker("boost list failure", {
+      count: "1",
+      kept: "Keeping 2 artifacts you are looking for out of this post. " +
+        "Your QS boost picks could not be loaded, so this post ignores them. Scan again to retry.",
+    });
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await reload();
+    await expectPicker("boost list recovery", { pressed: ["Shield", "Dark:DecoyDrone"] });
+
+    // Everything the picker loads is precached for offline use. Run the worker's own precache step into
+    // an empty cache, because its fetch handler has already cached whatever this page loaded.
     const uncached = await evalJs(`
       (async () => {
-        const name = (await caches.keys()).find((k) => k.startsWith("hs-artifacts-shell-"));
-        const cache = await caches.open(name);
+        const cache = await caches.open("precache-test");
         const urls = performance.getEntriesByType("resource").map((e) => e.name)
           .filter((u) => u.startsWith(location.origin) && /scanner\\.js|qs_icons/.test(u));
         const sw = await (await fetch("./sw.js")).text();
+        await new Function("self", "caches", sw + "; return cacheShell();")(
+          { addEventListener() {} }, { open: async () => cache });
         const missing = sw.includes(document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0])
           ? [] : ["sw.js scanner version"];
         for (const url of urls) if (!(await cache.match(url))) missing.push(url);
+        await caches.delete("precache-test");
         return urls.length >= 15 ? missing : ["only saw " + urls.join(", ")];
       })()
     `);

@@ -1452,13 +1452,16 @@ export function normalizeLookingFor(raw, boosts = null) {
 
 // Splits scanned artifacts into those to offer and those to keep. `types` are type names and `boosts`
 // are listQsBoosts() entries. The wanted level and minimum boost deliberately play no part here.
-export function splitOffers(aggregated, { types = [], boosts = [] } = {}) {
+// `knownBoosts` is the full listQsBoosts() list: a badge read as anything else for its type is a misread.
+export function splitOffers(aggregated, { types = [], boosts = [] }, knownBoosts) {
   const offered = [];
   const kept = [];
-  const unrecognised = []; // The part of `kept` that is held back only because its tech is unknown
+  const unrecognised = []; // The part of `kept` that is held back only because its tech was not recognised
   for (const item of aggregated) {
     const type = LEGACY_TYPES[item.type] || item.type;
-    const unknownTech = item.qs_polarity && (!item.qs_tech || item.qs_tech === "Unknown");
+    const unknownTech = item.qs_polarity && !knownBoosts.some(
+      (b) => b.type === type && b.polarity === item.qs_polarity && b.tech === item.qs_tech
+    );
     if (
       types.includes(type) ||
       boosts.some((b) => b.polarity === item.qs_polarity && b.tech === item.qs_tech)

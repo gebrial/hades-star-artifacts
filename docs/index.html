@@ -740,7 +740,10 @@
     });
     wantMinBoostEl.addEventListener("input", () => updateLookingFor({ minBoost: wantMinBoostEl.value }));
     wantMinBoostEl.addEventListener("blur", () => { wantMinBoostEl.value = lookingFor.minBoost || ""; });
-    clearPicksBtn.addEventListener("click", () => updateLookingFor(normalizeLookingFor(null)));
+    clearPicksBtn.addEventListener("click", () => {
+      wantMinBoostEl.value = ""; // syncPicker skips it if a touch browser left it focused
+      updateLookingFor(normalizeLookingFor(null));
+    });
 
     function renderKept(kept, unrecognised) {
       const count = kept.reduce((a, b) => a + b.qty, 0);
@@ -752,6 +755,10 @@
         });
         text += ` Kept because the QS boost was unrecognised: ${names.join(", ")}.`;
       }
+      if (!qsBoosts && lookingFor.boosts.length) {
+        text += " Your QS boost picks could not be loaded, so this post ignores them. Scan again to retry.";
+      }
+      text = text.trim();
       if (keptSummary.textContent !== text) keptSummary.textContent = text;
     }
 
@@ -764,7 +771,7 @@
         ...lookingFor,
         boosts: (qsBoosts || []).filter((b) => lookingFor.boosts.includes(b.key)),
       };
-      const { offered, kept, unrecognised } = splitOffers(lastAggregated, picks);
+      const { offered, kept, unrecognised } = splitOffers(lastAggregated, picks, qsBoosts || []);
       totalCountEl.textContent = offered.reduce((a, b) => a + b.qty, 0);
       renderKept(kept, unrecognised);
       discordOutput.value = formatDiscordMessage(offered, {
