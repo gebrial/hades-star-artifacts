@@ -1,0 +1,22 @@
+name: Scanner tests
+
+# No concurrency group: every push to main gets its own full run.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scanner-tests:
+    runs-on: windows-latest # The test looks for Chrome at its Windows path.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node tests/run_scanner_tests.mjs
