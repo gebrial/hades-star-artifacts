@@ -331,7 +331,7 @@
       <details>
         <summary>How it works &amp; supported Hades' Star: Dark Nebula screens</summary>
         <ul>
-          <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
+          <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner, Transport), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
           <li><strong>Artifact Storage Station:</strong> Reads stored artifact cards (including scrolled rows), level badges, boost %, and Light/Dark QS tech badges.</li>
           <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scan starts and outcomes, and successful copies. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
           <li><strong>Discord-ready formats:</strong> Switch instantly between Scannable (color-coded emoji list), Table (aligned columns), and Compact (1 line per level).</li>
@@ -353,7 +353,7 @@
       scanScreenshotFile,
       aggregateArtifacts,
       formatDiscordMessage,
-    } from "./scanner.js?v=19";
+    } from "./scanner.js?v=20";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");

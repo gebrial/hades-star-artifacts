@@ -1,13 +1,13 @@
 const SHELL_CACHE_PREFIX = "hs-artifacts-shell-";
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v10`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v11`;
 const SHARE_CACHE = "hs-artifacts-shared-v1";
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./scanner.js?v=19",
-  "./qs_icons/silhouettes.json?v=7",
+  "./scanner.js?v=20",
+  "./qs_icons/silhouettes.json?v=8",
   "./manifest.webmanifest",
   "./favicon.svg",
   "./icon-192.png",

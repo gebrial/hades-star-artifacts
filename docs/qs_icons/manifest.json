@@ -6,7 +6,7 @@
       "name": "Transport Capacity",
       "icon": "Mod_TransportCapacity_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -15,7 +15,7 @@
       "name": "Shipment Computer",
       "icon": "Mod_ShipmentComputer_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -24,7 +24,7 @@
       "name": "Remote Repair",
       "icon": "Mod_RemoteRepair_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -105,7 +105,7 @@
       "name": "Red Star Extender",
       "icon": "Mod_RedStarExtender_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -132,7 +132,7 @@
       "name": "Stealth",
       "icon": "Mod_Stealth_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -186,7 +186,7 @@
       "name": "Shipment Drone",
       "icon": "Mod_TransportAutopilot_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -276,7 +276,7 @@
       "name": "Trade Burst",
       "icon": "Mod_TradeBurst_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": true,
       "dark_qs": true
     },
@@ -330,7 +330,7 @@
       "name": "Rush",
       "icon": "Mod_Rush_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -420,7 +420,7 @@
       "name": "Dispatch",
       "icon": "Mod_Dispatch_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -456,7 +456,7 @@
       "name": "Relic Drone",
       "icon": "Mod_RelicDrone_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },
@@ -519,7 +519,7 @@
       "name": "Cargo Rocket",
       "icon": "Mod_CargoRocket_Icon.png",
       "slot_type": "Trade",
-      "artifact_type": "Trade",
+      "artifact_type": "Transport",
       "light_qs": false,
       "dark_qs": false
     },

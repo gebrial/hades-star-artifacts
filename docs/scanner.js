@@ -326,7 +326,7 @@ function loadImage(url) {
 export function loadQsTemplates(basePath = "qs_icons") {
   if (qsTemplatesPromise) return qsTemplatesPromise;
   qsTemplatesPromise = (async () => {
-    const resp = await fetch(`${basePath}/silhouettes.json?v=7`);
+    const resp = await fetch(`${basePath}/silhouettes.json?v=8`);
     if (!resp.ok) throw new Error(`Failed to load ${basePath}/silhouettes.json (${resp.status})`);
     const data = await resp.json();
     const templates = [];
@@ -743,7 +743,9 @@ function classifyHexagonArtifactType(ctx, imgW, imgH, x0, y0, x1, y1) {
   let meanDeg = (Math.atan2(sinSum / count, cosSum / count) * 180) / Math.PI;
   if (meanDeg < 0) meanDeg += 360;
 
-  if (meanDeg >= 18 && meanDeg < 70) return "Drone";
+  // Orange Drone hexagons average 39-42 degrees and yellow Transport hexagons 56-59.
+  if (meanDeg >= 18 && meanDeg < 48) return "Drone";
+  if (meanDeg >= 48 && meanDeg < 70) return "Transport";
   if (meanDeg >= 70 && meanDeg < 145) return "Combat";
   if (meanDeg >= 145 && meanDeg < 225) return "Shield";
   if (meanDeg >= 225 && meanDeg < 310) return "Miner";
@@ -1386,11 +1388,11 @@ const TYPE_EMOJI = {
   Weapon: "🔴",
   Shield: "🔵",
   Combat: "🟢",
-  Drone: "🟡",
+  Drone: "🟠",
   Miner: "🟣",
   Trade: "📦",
   Support: "🟢",
-  Transport: "📦",
+  Transport: "🟡",
 };
 
 function formatCompactItem(item) {

@@ -27,7 +27,7 @@ SLOT_TO_ARTIFACT_TYPE = {
     "Drone": "Drone",
     "Shield": "Shield",
     "Weapon": "Weapon",
-    "Trade": "Trade",
+    "Trade": "Transport",
 }
 
 DISPLAY_NAME_OVERRIDES = {

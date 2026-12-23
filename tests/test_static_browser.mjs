@@ -360,6 +360,70 @@ async function run() {
       })()
     `);
     if (!visibleWarning) throw new Error("Expected a visible warning for the blank screenshot");
+
+    // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon
+    // over the first Artifact Container card. The second card stays an orange Drone.
+    const [containerPng, transportPng] = ["artifact-container.png", "stacked-shipments.png"].map((name) =>
+      fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", name)).toString("base64"));
+    await evalJs(`
+      (async () => {
+        document.getElementById("clearBtn").click();
+        const load = async (b64) =>
+          createImageBitmap(await (await fetch("data:image/png;base64," + b64)).blob());
+        const container = await load("${containerPng}");
+        const shipments = await load("${transportPng}");
+        const canvas = document.createElement("canvas");
+        canvas.width = container.width;
+        canvas.height = container.height;
+        const context = canvas.getContext("2d");
+        context.drawImage(container, 0, 0);
+        // Erase the green hexagon with a strip of plain card background, then add the yellow one.
+        // Its bottom edge is left out because the Shipments boost pill covers it.
+        context.drawImage(container, 60, 235, 78, 30, 60, 268, 78, 90);
+        context.drawImage(shipments, 311, 18, 72, 57, 63, 271, 72, 57);
+        const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        const upload = new DataTransfer();
+        upload.items.add(new File([png], "yellow-storage.png", { type: "image/png" }));
+        const fileInput = document.getElementById("fileInput");
+        fileInput.files = upload.files;
+        fileInput.dispatchEvent(new Event("change"));
+        const format = document.getElementById("style");
+        format.value = "scannable";
+        format.dispatchEvent(new Event("change"));
+        document.getElementById("scanBtn").click();
+      })()
+    `);
+    let yellowStatus = "";
+    for (let i = 0; i < 80; i++) {
+      yellowStatus = await evalJs('document.getElementById("status").textContent');
+      if (/^(Done|Scan failed)/.test(yellowStatus)) break;
+      await sleep(250);
+    }
+    const yellowRows = await evalJs(`
+      Array.from(document.querySelectorAll(".planet-card tbody tr"), tr =>
+        Array.from(tr.querySelectorAll("td"), td => td.textContent.trim()))
+    `);
+    const expectedYellowRows = ["Transport", "Drone", "Combat", "Miner", "Shield", "Miner", "Shield", "Shield"]
+      .map((type) => [type, "Lvl 11", "+358%", "\u2014"]);
+    if (!yellowStatus.startsWith("Done") || JSON.stringify(yellowRows) !== JSON.stringify(expectedYellowRows)) {
+      throw new Error("Yellow storage artifact scan failed: " + yellowStatus + " " + JSON.stringify(yellowRows));
+    }
+    const yellowPost = await evalJs('document.getElementById("discordOutput").value');
+    if (!yellowPost.includes("🟡 **Transport**") || !yellowPost.includes("🟠 **Drone**")) {
+      throw new Error("Wrong Transport or Drone emoji in the Discord post:\n" + yellowPost);
+    }
+
+    // The QS match bonus needs template types to use the scanner's own type names.
+    const qsTypes = await evalJs(`
+      (async () => {
+        const src = document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0];
+        const { loadQsTemplates } = await import("./" + src);
+        return Object.fromEntries((await loadQsTemplates()).map((t) => [t.id, t.artifactType]));
+      })()
+    `);
+    if (qsTypes.TradeBurst !== "Transport" || Object.values(qsTypes).includes("Trade")) {
+      throw new Error("Trade-slot techs should use the Transport type: " + JSON.stringify(qsTypes));
+    }
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();
