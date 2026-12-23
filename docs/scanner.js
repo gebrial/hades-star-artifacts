@@ -13,6 +13,8 @@ const ARTIFACT_TYPE_RE = new RegExp(`\\b(${ARTIFACT_TYPES})\\s*ARTIFACT\\b`, "i"
 const SPLIT_ARTIFACT_TYPE_RE = new RegExp(`^(${ARTIFACT_TYPES})$`, "i");
 const LEVEL_RE = /L[E3][VW][E3][LI1]\s*(\d{1,2})/i;
 const BOOST_RE = /(\d{2,4})\s*%/;
+// No artifact in the game has a boost above this, so a higher reading is an OCR error.
+const MAX_BOOST_PCT = 360;
 const TONS_RE = /\b(\d{1,3})\s*tons?\b/i;
 // Official Hades' Star: Dark Nebula artifact weight (tons) -> possible level(s) from HadesSpace artifacts.md
 const TONS_TO_LEVELS = {
@@ -244,11 +246,12 @@ function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
     return { sub, bw, bh };
   }
 
-  // 1. Check Light QS badge (bright white rounded square)
+  // 1. Check Light QS badge (bright white rounded square). The red channel is checked so the
+  // cyan scrollbar beside the last card, which is just as bright, does not stretch the crop.
   let lCount = 0, lx0 = sw, ly0 = sh, lx1 = -1, ly1 = -1;
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
-      if (gray[y * sw + x] >= 205) {
+      if (gray[y * sw + x] >= 205 && imgData[(y * sw + x) * 4] >= 190) {
         lCount++;
         if (x < lx0) lx0 = x;
         if (x > lx1) lx1 = x;
@@ -630,7 +633,7 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
   if (val >= 1000 && String(val).startsWith("1")) {
     val = parseInt(String(val).slice(1), 10);
   }
-  return val;
+  return val <= MAX_BOOST_PCT ? val : 0;
 }
 
 async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
@@ -728,11 +731,11 @@ function classifyHexagonArtifactType(ctx, imgW, imgH, x0, y0, x1, y1) {
   if (w < 10 || h < 10) return null;
 
   const data = ctx.getImageData(rx0, ry0, w, h).data;
-  const minSaturation = w < 48 ? 0.24 : 0.32;
   let sinSum = 0, cosSum = 0, count = 0;
   for (let i = 0; i < data.length; i += 4) {
     const { h: hue, s, v } = rgbToHueDeg(data[i], data[i + 1], data[i + 2]);
-    if (s >= minSaturation && v >= 0.47) {
+    // Pale pink Weapon orbs are the least saturated.
+    if (s >= 0.24 && v >= 0.47) {
       const rad = (hue * Math.PI) / 180;
       sinSum += Math.sin(rad);
       cosSum += Math.cos(rad);
@@ -753,32 +756,14 @@ function classifyHexagonArtifactType(ctx, imgW, imgH, x0, y0, x1, y1) {
 }
 
 function findStorageBoostPills(ctx, imgW, imgH) {
-  // Find hollow mint-green bordered '+ NNN%' pills at the top of Storage Station cards
-  // (works even when the bottom of a scrolled row is clipped behind Deposited Hydrogen!)
+  // Find the '+ NNN%' pills at the top of Storage Station cards by their dark green fill, about
+  // (45, 87, 76). Ships, level rings, and buttons can share the pill's mint outline but not its fill.
+  // (Works even when the bottom of a scrolled row is clipped behind Deposited Hydrogen!)
   const data = ctx.getImageData(0, 0, imgW, imgH).data;
-  const raw = new Uint8Array(imgW * imgH);
-  for (let i = 0, p = 0; i < raw.length; i++, p += 4) {
-    const r = data[p], g = data[p + 1], b = data[p + 2];
-    if (g >= 145 && b >= 115 && g >= r + 15) {
-      raw[i] = 1;
-    }
-  }
-
-  // 1px dilation connects thin 2px pill outlines into one component
   const mask = new Uint8Array(imgW * imgH);
-  for (let y = 1; y < imgH - 1; y++) {
-    const row = y * imgW;
-    for (let x = 1; x < imgW - 1; x++) {
-      const idx = row + x;
-      if (
-        raw[idx] || raw[idx - 1] || raw[idx + 1] ||
-        raw[idx - imgW] || raw[idx + imgW] ||
-        raw[idx - imgW - 1] || raw[idx - imgW + 1] ||
-        raw[idx + imgW - 1] || raw[idx + imgW + 1]
-      ) {
-        mask[idx] = 1;
-      }
-    }
+  for (let i = 0, p = 0; i < mask.length; i++, p += 4) {
+    const r = data[p], g = data[p + 1], b = data[p + 2];
+    if (g >= r + 22 && g > b && g < 145) mask[i] = 1;
   }
 
   const visited = new Uint8Array(imgW * imgH);
@@ -786,9 +771,9 @@ function findStorageBoostPills(ctx, imgW, imgH) {
   const stack = [];
   // The game UI can occupy a small part of the image, especially after clipboard scaling.
   const minDim = Math.min(imgW, imgH);
-  const minW = 28;
+  const minW = 24;
   const maxW = Math.max(200, Math.round(minDim * 0.30));
-  const minH = 13;
+  const minH = 9;
   const maxH = Math.max(90, Math.round(minDim * 0.12));
 
   for (let y = 0; y < imgH; y++) {
@@ -815,13 +800,20 @@ function findStorageBoostPills(ctx, imgW, imgH) {
         if (cy + 1 < imgH && mask[cur + imgW] && !visited[cur + imgW]) { visited[cur + imgW] = 1; stack.push(cur + imgW); }
       }
 
-      const w = maxX - minX + 1;
-      const h = maxY - minY + 1;
-      const ratio = w / h;
-      // Dilation fills more of a small pill when its text connects to the border.
-      const maxFill = w < 48 ? 0.76 : 0.65;
-      if (w >= minW && w <= maxW && h >= minH && h <= maxH && ratio >= 1.6 && ratio <= 3.3 && area < w * h * maxFill) {
-        pills.push({ x0: minX, y0: minY, x1: maxX + 1, y1: maxY + 1, w, h, cx: (minX + maxX + 1) / 2 });
+      const fillW = maxX - minX + 1;
+      const fillH = maxY - minY + 1;
+      const ratio = fillW / fillH;
+      // The text leaves 71-83% of a pill's box filled. Scaled map lines reach at most 65%.
+      if (fillW >= minW && fillW <= maxW && fillH >= minH && fillH <= maxH &&
+          ratio >= 1.6 && ratio <= 4.2 && area >= fillW * fillH * 0.68) {
+        // Include the mint border. The height is at least the usual share of the width because
+        // a mouse pointer can hide the lower part of a pill.
+        const border = Math.round(1.5 + fillW * 0.025);
+        const x0 = Math.max(0, minX - border);
+        const y0 = Math.max(0, minY - border);
+        const x1 = Math.min(imgW, maxX + 1 + border);
+        const y1 = Math.min(imgH, minY + Math.max(fillH, Math.round(fillW * 0.44)) + border);
+        pills.push({ x0, y0, x1, y1, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2 });
       }
     }
   }
@@ -830,47 +822,55 @@ function findStorageBoostPills(ctx, imgW, imgH) {
   return pills;
 }
 
-function inferHighLevelFromHexRing(ctx, imgW, imgH, pill, raisedRing = false) {
+function inferHighLevelFromHexRing(ctx, imgW, imgH, pill, { raisedRing = false, compact = false } = {}) {
   // Fallback when the bottom mint level square is scrolled off behind Deposited Hydrogen:
   // Inspect the glowing orb ring at [12h, 4h, 6h, 8h] around the hexagon center.
   const cx = pill.cx;
-  const smallPill = pill.w < 65;
-  const centerOffset = raisedRing ? 0.615 : (smallPill ? 0.94 : 0.90);
+  const centerOffset = raisedRing ? 0.615 : compact ? 0.69 : 0.92;
   const cy = pill.y1 + pill.w * centerOffset;
   const rOrb = pill.w * 0.30;
   const half = Math.max(3, Math.round(pill.w * 0.10));
+  // Slide each patch up and down to land on its orb. Without this, a pill box that is
+  // one pixel off can turn a level 11 ring into a level 10 one.
+  const slide = Math.round(pill.w * 0.07);
 
   function brightCount(deg) {
     const rad = ((deg - 90) * Math.PI) / 180;
     const ox = Math.round(cx + rOrb * Math.cos(rad));
     const oy = Math.round(cy + rOrb * Math.sin(rad));
     const x0 = Math.max(0, ox - half);
-    const y0 = Math.max(0, oy - half);
+    const y0 = Math.max(0, oy - half - slide);
     const x1 = Math.min(imgW, ox + half + 1);
-    const y1 = Math.min(imgH, oy + half + 1);
+    const y1 = Math.min(imgH, oy + half + slide + 1);
     if (x1 <= x0 || y1 <= y0) return 0;
-    const d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
-    let cnt = 0;
+    const w = x1 - x0;
+    const d = ctx.getImageData(x0, y0, w, y1 - y0).data;
+    const rows = new Array(y1 - y0).fill(0);
     for (let i = 0; i < d.length; i += 4) {
-      if (Math.max(d[i], d[i + 1], d[i + 2]) >= 220) cnt++;
+      if (Math.max(d[i], d[i + 1], d[i + 2]) >= 220) rows[Math.floor(i / 4 / w)]++;
     }
-    return cnt;
+    let best = 0;
+    for (let start = 0; start <= Math.max(0, rows.length - (half * 2 + 1)); start++) {
+      let count = 0;
+      for (let row = start; row < Math.min(rows.length, start + half * 2 + 1); row++) count += rows[row];
+      best = Math.max(best, count);
+    }
+    return best;
   }
 
   const v12 = brightCount(0);
-  // On the small desktop cards, center the side samples on the lower diagonal orbs.
-  const v4 = brightCount(smallPill ? 135 : 120);
+  const v4 = brightCount(128);
   const v6 = brightCount(180);
-  const v8 = brightCount(smallPill ? 225 : 240);
+  const v8 = brightCount(232);
   // Resolution-independent bright-pixel ratio across the 4 sampled patches
   const patchArea = (half * 2 + 1) * (half * 2 + 1);
   const totalSampled = patchArea * 4;
   if ((v12 + v4 + v6 + v8) / Math.max(1, totalSampled) < 0.14) return 0;
   if (raisedRing && Math.min(v12, v4, v8) < patchArea * 0.14) return 0;
   // Lvl 11 has 3 giant orbs at 12h/4h/8h and a small orb at 6h
-  if (v6 < 0.78 * Math.min(v4, v8)) return 11;
+  if (v6 < 1.3 * Math.min(v4, v8)) return 11;
   // Lvl 10 has 2 giant orbs at 12h and 6h
-  if (v12 >= 0.62 * v6) return 10;
+  if (v12 >= 0.92 * v6) return 10;
   // Lvl 9 has 1 giant orb at 6h
   return 9;
 }
@@ -952,8 +952,14 @@ async function readStorageCardLevelFromPill(srcCanvas, ctx, pill, worker) {
 }
 
 async function readStorageCardBoostFromPill(srcCanvas, pill, worker) {
+  // Small text can fail to read in one crop and succeed in a slightly different one.
+  return (await readStorageCardBoostCrop(srcCanvas, pill, worker, 0.08, 3)) ||
+    (await readStorageCardBoostCrop(srcCanvas, pill, worker, 0.11, 5));
+}
+
+async function readStorageCardBoostCrop(srcCanvas, pill, worker, leftTrim, scale) {
   // Trim inside the mint border of the '+ 358%' pill
-  const x0 = Math.max(0, Math.round(pill.x0 + pill.w * 0.08));
+  const x0 = Math.max(0, Math.round(pill.x0 + pill.w * leftTrim));
   const x1 = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.w * 0.06));
   const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.16));
   const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.16));
@@ -961,7 +967,6 @@ async function readStorageCardBoostFromPill(srcCanvas, pill, worker) {
   const ch = y1 - y0;
   if (cw < 16 || ch < 10) return 0;
 
-  const scale = 3;
   const pad = 24;
   const crop = document.createElement("canvas");
   crop.width = cw * scale + pad * 2;
@@ -999,7 +1004,7 @@ async function readStorageCardBoostFromPill(srcCanvas, pill, worker) {
   if (val >= 1000 && String(val).startsWith("1")) {
     val = parseInt(String(val).slice(1), 10);
   }
-  return val;
+  return val <= MAX_BOOST_PCT ? val : 0;
 }
 
 async function parseStorageStation(
@@ -1008,8 +1013,11 @@ async function parseStorageStation(
   // Anchor on every mint-bordered '+ NNN%' boost pill (catches both full rows and partially-scrolled bottom rows!)
   const pills = findStorageBoostPills(ctx, srcCanvas.width, srcCanvas.height);
   const detections = [];
+  const widestPill = Math.max(0, ...pills.map((p) => p.w));
 
   for (const pill of pills) {
+    // Carried artifacts use smaller cards (about 0.7x) with the ring closer to the pill.
+    const compact = pill.w < widestPill * 0.85;
     // 1. Classify artifact type from glowing hexagon below the pill
     const hx0 = pill.cx - pill.w * 0.50;
     const hx1 = pill.cx + pill.w * 0.50;
@@ -1023,13 +1031,15 @@ async function parseStorageStation(
 
     // 3. Read level from bottom-left mint square (or infer from hexagon orb ring if scrolled off)
     let level = await readStorageCardLevelFromPill(srcCanvas, ctx, pill, worker);
-    if (level === 0) {
-      level = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill);
+    if (level <= 1) {
+      // OCR can drop a digit and read 11 as 1. The three giant orbs of a level 11 ring settle it.
+      const ringLevel = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill, { compact });
+      if (level === 0 || ringLevel === 11) level = ringLevel;
     }
     let raisedRing = false;
     if (level === 0 && boostPct) {
       // Cards with research timers place the ring and the QS badge closer to the boost pill.
-      level = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill, true);
+      level = inferHighLevelFromHexRing(ctx, srcCanvas.width, srcCanvas.height, pill, { raisedRing: true });
       raisedRing = level > 0;
     }
     // Small map markers can resemble a pill and even have a nearby glow.

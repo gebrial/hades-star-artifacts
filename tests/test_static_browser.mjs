@@ -29,6 +29,8 @@ const SAMPLES = [
   path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-second-view.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-third-view.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-social-panel.png"),
+  path.join(PROJECT_ROOT, "tests", "fixtures", "desktop-storage-scrolled-qs.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png"),
   path.join(PROJECT_ROOT, "tests", "fixtures", "artifact-container.png"),
 ];
@@ -108,7 +110,7 @@ async function run() {
 
     const evalJs = async (expression) => {
       const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
       return r.result?.value;
     };
 
@@ -235,6 +237,16 @@ async function run() {
     const transportRows = Array.from({ length: 2 }, () => ["Transport", "Lvl 11", "+358%", "\u2014"]);
     const desktopStorageRows = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
       .map((type) => [type, "Lvl 11", "+358%", "\u2014"]);
+    // Eight stored cards, then the smaller Carried Artifacts card.
+    const socialPanelRows = [
+      ["Combat", "+358%"], ["Weapon", "+360%"], ["Weapon", "+360%"], ["Weapon", "+360%"], ["Weapon", "+360%"],
+      ["Shield", "+360%"], ["Shield", "+358%"], ["Shield", "+360%"], ["Shield", "+360%"],
+    ].map(([type, boost]) => [type, "Lvl 11", boost, "\u2014"]);
+    // The cyan scrollbar touches the last card's QS badge. The cut-off top row has no boost to read.
+    const scrolledQsRows = [
+      ["Shield", "+360%", "\u2014"], ["Shield", "+358%", "\u2014"], ["Shield", "+360%", "\u2014"],
+      ["Combat", "+358%", "Light QS: Fortify"], ["Shield", "+360%", "\u2014"],
+    ].map(([type, boost, qs]) => [type, "Lvl 11", boost, qs]);
     const expectedByFile = {
       "23305_arrakis.png": [
         ["Miner", "Lvl 9", "+258%", "—"],
@@ -274,6 +286,8 @@ async function run() {
       "desktop-storage.png": desktopStorageRows,
       "desktop-storage-second-view.png": desktopStorageRows,
       "desktop-storage-third-view.png": desktopStorageRows,
+      "desktop-storage-social-panel.png": socialPanelRows,
+      "desktop-storage-scrolled-qs.png": scrolledQsRows,
       "timed-artifact-cards.png": [
         ["Drone", "Lvl 11", "+360%", "Dark QS: Decoy Drone"],
         ["Shield", "Lvl 11", "+358%", "\u2014"],
@@ -361,6 +375,42 @@ async function run() {
       })()
     `);
     if (!visibleWarning) throw new Error("Expected a visible warning for the blank screenshot");
+
+    // At other sizes, ships and the level rings in the friends list used to pass as boost pills,
+    // digits inside a real pill were read as a second artifact, and level 11 was read as 10 or 1.
+    for (const [name, expected] of [
+      ["desktop-storage-social-panel.png", socialPanelRows],
+      ["desktop-storage-scrolled-qs.png", scrolledQsRows],
+      ["artifact-container.png", expectedByFile["artifact-container.png"]],
+    ]) {
+      const png = fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", name)).toString("base64");
+      const scans = await evalJs(`
+        (async () => {
+          const src = document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0];
+          const { loadQsTemplates, scanScreenshotFile } = await import("./" + src);
+          const templates = await loadQsTemplates();
+          const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
+          const scans = [];
+          for (const scale of [1.1, 1.28, 1.5, 1.72, 1.92]) {
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.round(bitmap.width * scale);
+            canvas.height = Math.round(bitmap.height * scale);
+            canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+            const file = new File([blob], "scaled.png", { type: "image/png" });
+            const { artifacts } = await scanScreenshotFile(file, templates, { includeDebug: false });
+            scans.push([scale, artifacts.map((a) => [a.type, "Lvl " + a.level, "+" + a.boost_pct + "%",
+              a.qs_polarity ? a.qs_polarity + " QS: " + a.qs_tech : "\u2014"])]);
+          }
+          return scans;
+        })()
+      `);
+      for (const [scale, rows] of scans) {
+        if (JSON.stringify(rows) !== JSON.stringify(expected)) {
+          throw new Error(`${name} scan failed at ${scale}x: ${JSON.stringify(rows)}`);
+        }
+      }
+    }
 
     // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon
     // over the first Artifact Container card. The second card stays an orange Drone.
