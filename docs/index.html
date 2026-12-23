@@ -147,8 +147,41 @@
       gap: 12px;
       margin-top: 10px;
     }
+    .looking-for { margin-bottom: 18px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+    .looking-for .planet-head { margin-bottom: 4px; }
+    .looking-for h2 { margin: 0; font-size: 0.98rem; font-weight: 600; }
+    .looking-for .btn-secondary { min-height: 44px; }
+    .pick-hint { margin: 0; font-size: 0.86rem; color: var(--muted); }
+    .pick-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .pick-group {
+      display: flex; flex-direction: column; gap: 6px; min-width: 0;
+      background: rgba(255, 255, 255, 0.015); border: 1px solid var(--border);
+      border-radius: 10px; padding: 8px;
+    }
+    .pick-row { display: flex; align-items: center; gap: 6px; }
+    .pick-row img { width: 28px; height: 28px; object-fit: contain; flex: none; }
+    .pick-row .name { flex: 1; min-width: 0; font-size: 0.84rem; line-height: 1.2; }
+    .pick {
+      min-height: 44px; padding: 6px 9px; border-radius: 8px;
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      font: inherit; font-size: 0.86rem; cursor: pointer; white-space: nowrap;
+    }
+    .pick-type { text-align: left; font-weight: 600; font-size: 0.92rem; }
+    .pick:hover { border-color: var(--accent); }
+    .pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #07101c; }
+    .pick:focus-visible, .looking-for .btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    .pick-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 150px)); gap: 10px; margin-top: 12px; }
+    .pick-limits .field { justify-content: flex-end; }
+    .pick-limits select, .pick-limits input { width: 100%; min-height: 44px; font-size: 1rem; }
+    .kept-summary { margin-bottom: 8px; font-size: 0.88rem; color: var(--muted); }
+    .kept-summary:empty { margin: 0; }
     label.field { display: flex; flex-direction: column; gap: 5px; font-size: 0.84rem; color: var(--muted); }
-    select, textarea {
+    select, textarea, input[type="number"] {
       background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -157,7 +190,7 @@
       font: inherit;
       font-size: 0.92rem;
     }
-    select:focus, textarea:focus {
+    select:focus, textarea:focus, input[type="number"]:focus {
       outline: 2px solid var(--accent);
       outline-offset: -1px;
     }
@@ -182,9 +215,15 @@
     .status { margin-top: 10px; font-size: 0.88rem; color: var(--muted); }
     .status.error { color: var(--danger); }
 
+    /* Monospace fonts draw the Dark square as a white glyph on this background, so force the emoji font */
+    @font-face {
+      font-family: "Square Emoji";
+      src: local("Segoe UI Emoji"), local("Apple Color Emoji"), local("Noto Color Emoji");
+      unicode-range: U+2B1B-2B1C;
+    }
     .discord-box {
-      width: 100%; min-height: 140px;
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      width: 100%; min-height: 260px;
+      font-family: "Square Emoji", ui-monospace, "Cascadia Code", Consolas, monospace;
       font-size: 0.9rem; line-height: 1.45; resize: vertical;
     }
 
@@ -294,6 +333,20 @@
     </section>
 
     <section id="resultSection" class="card hidden">
+      <div id="lookingFor" class="looking-for" role="group" aria-labelledby="lookingForTitle">
+        <div class="planet-head">
+          <h2 id="lookingForTitle">Looking for</h2>
+          <button id="clearPicksBtn" class="btn btn-secondary btn-sm" type="button" aria-label="Clear looking for">Clear</button>
+        </div>
+        <p class="pick-hint">Tap what you want. It is added to your post, and any you already have are kept out of it.</p>
+        <div id="pickGroups" class="pick-groups"></div>
+        <div id="pickError" class="status error hidden">Could not load the QS boost list, so boost picks are not applied. Reload the page to try again.</div>
+        <div class="pick-limits">
+          <label class="field">Min level <select id="wantMinLevel"></select></label>
+          <label class="field">Max level <select id="wantMaxLevel"></select></label>
+          <label class="field">Min boost % <input id="wantMinBoost" type="number" inputmode="numeric" min="0" max="999" step="1" placeholder="Any" /></label>
+        </div>
+      </div>
       <div class="planet-head">
         <div class="planet-title">Discord Trade Message (<span id="totalCount">0</span> artifacts)</div>
         <div class="result-actions">
@@ -301,6 +354,7 @@
           <button id="copyBtn" class="btn btn-ok" type="button">Copy for Discord</button>
         </div>
       </div>
+      <div id="keptSummary" class="kept-summary" role="status"></div>
       <textarea id="discordOutput" class="discord-box"></textarea>
       <div id="reportHint" class="report-hint hidden"></div>
       <details class="result-details">
@@ -333,6 +387,7 @@
         <ul>
           <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner, Transport), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
           <li><strong>Artifact Storage Station:</strong> Reads stored artifact cards (including scrolled rows), level badges, boost %, and Light/Dark QS tech badges.</li>
+          <li><strong>Looking for:</strong> Pick artifact types or Light/Dark QS boosts you want. They are listed as WTB, and matching artifacts of yours are left out of WTS. The level and boost limits only describe what you want from others. Your picks are saved in this browser.</li>
           <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scan starts and outcomes, and successful copies. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
           <li><strong>Discord-ready formats:</strong> Switch instantly between Scannable (color-coded emoji list), Table (aligned columns), and Compact (1 line per level).</li>
         </ul>
@@ -353,7 +408,14 @@
       scanScreenshotFile,
       aggregateArtifacts,
       formatDiscordMessage,
-    } from "./scanner.js?v=20";
+      splitOffers,
+      normalizeLookingFor,
+      loadQsBoosts,
+      LOOKING_FOR_TYPES,
+      MAX_ARTIFACT_LEVEL,
+      TYPE_EMOJI,
+      POLARITY_EMOJI,
+    } from "./scanner.js?v=21";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -372,6 +434,13 @@
 
     const styleEl = document.getElementById("style");
     const includeCreditEl = document.getElementById("includeCredit");
+    const pickGroups = document.getElementById("pickGroups");
+    const pickError = document.getElementById("pickError");
+    const clearPicksBtn = document.getElementById("clearPicksBtn");
+    const wantMinLevelEl = document.getElementById("wantMinLevel");
+    const wantMaxLevelEl = document.getElementById("wantMaxLevel");
+    const wantMinBoostEl = document.getElementById("wantMinBoost");
+    const keptSummary = document.getElementById("keptSummary");
     const installBtn = document.getElementById("installBtn");
 
     // Register PWA Service Worker & handle Install App prompt
@@ -565,10 +634,142 @@
       statusEl.textContent = `Ready — loaded ${qsTemplates.length} module icons.`;
     });
 
+    // --- "Looking for" picker ---
+    let lookingFor = normalizeLookingFor(null);
+    try {
+      lookingFor = normalizeLookingFor(JSON.parse(localStorage.getItem("hs_looking_for")));
+    } catch {}
+    let qsBoosts = null; // null until the module list has loaded
+
+    async function loadPickerBoosts() {
+      if (qsBoosts) return;
+      try {
+        qsBoosts = await loadQsBoosts();
+        lookingFor = normalizeLookingFor(lookingFor, qsBoosts);
+        buildPicker();
+        reformat();
+      } catch (err) {
+        console.warn("QS boost list failed to load:", err);
+      }
+      pickError.classList.toggle("hidden", Boolean(qsBoosts));
+    }
+
+    function pickButton(field, key, emoji, text) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pick";
+      btn.dataset.field = field;
+      btn.dataset.key = key;
+      const icon = document.createElement("span");
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = emoji;
+      btn.append(icon, ` ${text}`);
+      btn.addEventListener("click", () => {
+        const picks = lookingFor[field];
+        updateLookingFor({ [field]: picks.includes(key) ? picks.filter((k) => k !== key) : [...picks, key] });
+      });
+      return btn;
+    }
+
+    function buildPicker() {
+      pickGroups.replaceChildren(...LOOKING_FOR_TYPES.map((type) => {
+        const group = document.createElement("div");
+        group.className = "pick-group";
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", type);
+        const typeBtn = pickButton("types", type, TYPE_EMOJI[type], `Any ${type}`);
+        typeBtn.classList.add("pick-type");
+        group.append(typeBtn);
+        const rows = new Map();
+        for (const boost of (qsBoosts || []).filter((b) => b.type === type)) {
+          if (!rows.has(boost.tech)) {
+            const row = document.createElement("div");
+            row.className = "pick-row";
+            const img = document.createElement("img");
+            img.src = `qs_icons/${boost.icon}`;
+            img.alt = "";
+            const name = document.createElement("span");
+            name.className = "name";
+            name.textContent = boost.tech;
+            row.append(img, name);
+            rows.set(boost.tech, row);
+            group.append(row);
+          }
+          const btn = pickButton("boosts", boost.key, POLARITY_EMOJI[boost.polarity], boost.polarity);
+          btn.setAttribute("aria-label", `${boost.polarity} ${boost.tech}`);
+          rows.get(boost.tech).append(btn);
+        }
+        return group;
+      }));
+      syncPicker();
+    }
+
+    function syncPicker() {
+      for (const btn of pickGroups.querySelectorAll(".pick")) {
+        btn.setAttribute("aria-pressed", String(lookingFor[btn.dataset.field].includes(btn.dataset.key)));
+      }
+      wantMinLevelEl.value = String(lookingFor.minLevel);
+      wantMaxLevelEl.value = String(lookingFor.maxLevel);
+      // Leave the field alone while it is being typed in
+      if (document.activeElement !== wantMinBoostEl) wantMinBoostEl.value = lookingFor.minBoost || "";
+    }
+
+    function updateLookingFor(changes) {
+      lookingFor = normalizeLookingFor({ ...lookingFor, ...changes }, qsBoosts);
+      try {
+        localStorage.setItem("hs_looking_for", JSON.stringify(lookingFor));
+      } catch {}
+      syncPicker();
+      reformat();
+    }
+
+    for (const el of [wantMinLevelEl, wantMaxLevelEl]) {
+      el.append(new Option("Any", "0"));
+      for (let lvl = 1; lvl <= MAX_ARTIFACT_LEVEL; lvl++) el.append(new Option(String(lvl), String(lvl)));
+    }
+    // Picking a limit past the other one moves the other one along
+    wantMinLevelEl.addEventListener("change", () => {
+      const minLevel = Number(wantMinLevelEl.value);
+      const { maxLevel } = lookingFor;
+      updateLookingFor({ minLevel, maxLevel: maxLevel && Math.max(minLevel, maxLevel) });
+    });
+    wantMaxLevelEl.addEventListener("change", () => {
+      const maxLevel = Number(wantMaxLevelEl.value);
+      const { minLevel } = lookingFor;
+      updateLookingFor({ maxLevel, minLevel: maxLevel ? Math.min(minLevel, maxLevel) : minLevel });
+    });
+    wantMinBoostEl.addEventListener("input", () => updateLookingFor({ minBoost: wantMinBoostEl.value }));
+    wantMinBoostEl.addEventListener("blur", () => { wantMinBoostEl.value = lookingFor.minBoost || ""; });
+    clearPicksBtn.addEventListener("click", () => updateLookingFor(normalizeLookingFor(null)));
+
+    function renderKept(kept, unrecognised) {
+      const count = kept.reduce((a, b) => a + b.qty, 0);
+      let text = count ? `Keeping ${count} artifact${count === 1 ? "" : "s"} you are looking for out of this post.` : "";
+      if (unrecognised.length) {
+        const names = unrecognised.map((it) => {
+          const level = it.level > 0 ? `Lvl ${it.level} ` : "";
+          return `${it.qty}× ${level}${it.type} (${it.qs_polarity})`;
+        });
+        text += ` Kept because the QS boost was unrecognised: ${names.join(", ")}.`;
+      }
+      if (keptSummary.textContent !== text) keptSummary.textContent = text;
+    }
+
+    buildPicker();
+    loadPickerBoosts();
+
     function reformat() {
       if (!lastAggregated) return;
-      discordOutput.value = formatDiscordMessage(lastAggregated, {
+      const picks = {
+        ...lookingFor,
+        boosts: (qsBoosts || []).filter((b) => lookingFor.boosts.includes(b.key)),
+      };
+      const { offered, kept, unrecognised } = splitOffers(lastAggregated, picks);
+      totalCountEl.textContent = offered.reduce((a, b) => a + b.qty, 0);
+      renderKept(kept, unrecognised);
+      discordOutput.value = formatDiscordMessage(offered, {
         style: styleEl.value,
+        lookingFor: picks,
         includeCredit: includeCreditEl.checked,
       });
     }
@@ -601,6 +802,7 @@
           throw new Error("OCR engine did not load. An internet connection is required to load Tesseract.js.");
         }
         if (!qsTemplates.length) qsTemplates = await loadQsTemplates("qs_icons");
+        await loadPickerBoosts();
         const results = [];
         for (let i = 0; i < batch.length; i++) {
           const f = batch[i];
@@ -613,7 +815,6 @@
         lastScanResults = results;
         lastAggregated = aggregateArtifacts(results);
         const total = lastAggregated.reduce((a, b) => a + b.qty, 0);
-        totalCountEl.textContent = total;
         reformat();
         renderPlanets(results);
         reportHint.classList.add("hidden");

@@ -424,6 +424,293 @@ async function run() {
     if (qsTypes.TradeBurst !== "Transport" || Object.values(qsTypes).includes("Trade")) {
       throw new Error("Trade-slot techs should use the Transport type: " + JSON.stringify(qsTypes));
     }
+
+    // "Looking for" picks: pure selection, hold-back and formatting rules
+    const pickFailures = await evalJs(`
+      (async () => {
+        const src = document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0];
+        const { splitOffers, formatDiscordMessage, normalizeLookingFor, loadQsBoosts } = await import("./" + src);
+        const failures = [];
+        const check = (name, actual, expected) => {
+          if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+            failures.push(name + "\\n  expected: " + JSON.stringify(expected) + "\\n  actual:   " + JSON.stringify(actual));
+          }
+        };
+        const boosts = await loadQsBoosts();
+        const art = (type, qs_polarity = null, qs_tech = null, level = 11, boost_pct = 358) =>
+          ({ type, level, boost_pct, qs_polarity, qs_tech, qty: 1 });
+        const pick = (types, keys, limits = {}) => {
+          const state = normalizeLookingFor({ types, boosts: keys, ...limits }, boosts);
+          return { ...state, boosts: boosts.filter((b) => state.boosts.includes(b.key)) };
+        };
+        const label = (a) => [a.type, a.qs_polarity, a.qs_tech, a.level].filter(Boolean).join(" ");
+        const keptBy = (items, picks) => splitOffers(items, picks).kept.map(label);
+
+        check("24 boosts", boosts.length, 24);
+        check("12 Light boosts", boosts.filter((b) => b.polarity === "Light").length, 12);
+        check("unique boosts", new Set(boosts.map((b) => b.key)).size, 24);
+
+        const decoy = art("Drone", "Dark", "Decoy Drone", 11, 360);
+        const shield = art("Shield");
+        const held = [art("Weapon"), art("Weapon", "Dark", "Laser", 2, 10), art("Miner", "Light", "Crunch")];
+        const items = [decoy, ...held, shield];
+        const picks = pick(["Weapon"], ["Light:Crunch", "Dark:Laser"], { minLevel: 10, maxLevel: 11, minBoost: 300 });
+        const { offered, kept, unrecognised } = splitOffers(items, picks);
+        check("kept", kept, held);
+        check("nothing unrecognised", unrecognised, []);
+        const post = (list, style, lookingFor, includeCredit) =>
+          formatDiscordMessage(list, { style, lookingFor, includeCredit }).split("\\n");
+        const credit = "-# Scanned with [HS Artifact Scanner](<https://www.gebrial.ca/hades-star-artifacts/>)";
+        const scannableWts = [
+          "### WTS Artifacts (2)",
+          "**Lvl 11**",
+          "• 1× 🟠 **Drone** \`+360%\` — ⬛ Dark **Decoy Drone**",
+          "• 1× 🔵 **Shield** \`+358%\`",
+        ];
+        const scannableWtb = [
+          "**WTB** (Lvl 10-11, +300% or more)",
+          "• 🔴 **Weapon**",
+          "• 🔴 ⬛ Dark **Laser**",
+          "• 🟣 ⬜ Light **Crunch**",
+        ];
+        check("scannable", post(offered, "scannable", picks), [...scannableWts, "", ...scannableWtb]);
+        check("scannable credit", post(offered, "scannable", picks, true), [...scannableWts, "", ...scannableWtb, credit]);
+        check("scannable all held", post([], "scannable", picks), scannableWtb);
+        check("scannable no picks", post(offered, "scannable", pick([], [], { minLevel: 10, minBoost: 300 })), scannableWts);
+        check("light marker", post([art("Miner", "Light", "Crunch")], "scannable")[2],
+          "• 1× 🟣 **Miner** \`+358%\` — ⬜ Light **Crunch**");
+        const compactWtb = "**[WTB]** (Lvl 10-11, +300% or more) Weapon, Dark Laser, Light Crunch";
+        check("compact", post(offered, "compact", picks, true), [
+          "**[WTS] Artifacts (2 total)**",
+          "• **Lvl 11:** 1x Drone (+360%, Dark QS: Decoy Drone), 1x Shield (+358%)",
+          compactWtb,
+          credit,
+        ]);
+        check("compact all held", post([], "compact", picks), [compactWtb]);
+        const tableWtb = ["**WTB** (Lvl 10-11, +300% or more)", "• Weapon", "• Dark Laser", "• Light Crunch"];
+        const table = post(offered, "table", picks, true);
+        check("table heading", table[0], "### WTS Artifacts (2)");
+        check("table tail", table.slice(table.lastIndexOf("\`\`\`") + 1), [...tableWtb, credit]);
+        check("table all held", post([], "table", picks), tableWtb);
+        check("nothing scanned", post([], "scannable"), ["No artifacts detected."]);
+
+        const limits = (l) => post([], "scannable", pick(["Weapon"], [], l))[0];
+        check("no limits", limits({}), "**WTB**");
+        check("min level", limits({ minLevel: 10 }), "**WTB** (Lvl 10+)");
+        check("max level", limits({ maxLevel: 9 }), "**WTB** (Lvl 1-9)");
+        check("one level", limits({ minLevel: 11, maxLevel: 11 }), "**WTB** (Lvl 11)");
+        check("top level", limits({ minLevel: 12 }), "**WTB** (Lvl 12)");
+        check("every level", limits({ minLevel: 1, maxLevel: 12 }), "**WTB**");
+        check("boost only", limits({ minBoost: 300 }), "**WTB** (+300% or more)");
+
+        const lasers = [
+          art("Weapon"), art("Weapon", "Light", "Laser"), art("Weapon", "Dark", "Laser"),
+          art("Weapon", "Dark", "Laser", 1, 5), art("Weapon", "Dark", "Rocket Launcher"),
+        ];
+        check("Dark Laser", keptBy(lasers, pick([], ["Dark:Laser"])), ["Weapon Dark Laser 11", "Weapon Dark Laser 1"]);
+        check("Light Laser", keptBy(lasers, pick([], ["Light:Laser"])), ["Weapon Light Laser 11"]);
+        check("type keeps all", keptBy(lasers, pick(["Weapon"], [])), lasers.map(label));
+        check("limits do not hold back", keptBy(lasers, pick([], ["Dark:Laser"], { minLevel: 12, minBoost: 900 })),
+          ["Weapon Dark Laser 11", "Weapon Dark Laser 1"]);
+        check("limits do not hold back types", keptBy(lasers, pick(["Weapon"], [], { maxLevel: 1, minBoost: 900 })), lasers.map(label));
+        check("limits alone keep nothing", keptBy(lasers, pick([], [], { minLevel: 1, minBoost: 1 })), []);
+        const legacy = [art("Support"), art("Trade"), art("Support", "Light", "Unknown")];
+        check("Combat keeps Support", keptBy(legacy, pick(["Combat"], [])), ["Support 11", "Support Light Unknown 11"]);
+        check("Transport keeps Trade", keptBy(legacy, pick(["Transport"], [])), ["Trade 11"]);
+        check("unrecognised Support", keptBy(legacy, pick([], ["Dark:Fortify"])), ["Support Light Unknown 11"]);
+        const unknown = [art("Weapon", "Dark", "Unknown"), art("Weapon", "Light", null), art("Drone", "Dark", "Unknown"), art("Weapon")];
+        const split = splitOffers(unknown, pick([], ["Dark:Laser"]));
+        check("unrecognised kept", split.kept, unknown.slice(0, 2));
+        check("unrecognised flagged", split.unrecognised, unknown.slice(0, 2));
+        check("unrecognised offered without picks", keptBy(unknown, pick([], [])), []);
+
+        const empty = { types: [], boosts: [], minLevel: 0, maxLevel: 0, minBoost: 0 };
+        for (const raw of [null, "x", 5, [], { types: "Weapon", boosts: {}, minLevel: "abc", maxLevel: 13, minBoost: -4 },
+          { types: ["Gone", null], boosts: ["Dark:Gone", 3] }]) {
+          check("normalize " + JSON.stringify(raw), normalizeLookingFor(raw, boosts), empty);
+        }
+        return failures;
+      })()
+    `);
+    if (pickFailures.length) throw new Error("Looking-for rules failed:\n" + pickFailures.join("\n"));
+
+    // The same picker through the page, on the yellow storage scan above
+    const pickerState = () => evalJs(`({
+      post: document.getElementById("discordOutput").value,
+      count: document.getElementById("totalCount").textContent,
+      kept: document.getElementById("keptSummary").textContent,
+      pressed: Array.from(document.querySelectorAll('.pick[aria-pressed="true"]'), (b) => b.dataset.key),
+      limits: ["wantMinLevel", "wantMaxLevel", "wantMinBoost"].map((id) => document.getElementById(id).value),
+      stored: localStorage.getItem("hs_looking_for"),
+    })`);
+    const clickPick = (key) => evalJs(`document.querySelector('.pick[data-key="${key}"]').click()`);
+    const setField = (id, value, event) => evalJs(`
+      (() => {
+        const el = document.getElementById("${id}");
+        el.value = "${value}";
+        el.dispatchEvent(new Event("${event}"));
+      })()
+    `);
+    const expectPicker = async (name, expected) => {
+      const actual = await pickerState();
+      for (const [key, value] of Object.entries(expected)) {
+        if (JSON.stringify(actual[key]) !== JSON.stringify(value)) {
+          throw new Error(`Picker (${name}): expected ${key} ${JSON.stringify(value)}, got ${JSON.stringify(actual[key])}`);
+        }
+      }
+    };
+    const waitForScan = async () => {
+      let status = "";
+      for (let i = 0; i < 180; i++) {
+        status = await evalJs('document.getElementById("status").textContent');
+        if (/^(Done|Scan failed)/.test(status)) break;
+        await sleep(250);
+      }
+      if (!status.startsWith("Done")) throw new Error("Scan for the picker test failed: " + status);
+    };
+    const reload = async () => {
+      await evalJs("window.beforeReload = true");
+      await send("Page.reload");
+      for (let i = 0; i < 80; i++) {
+        await sleep(250);
+        const ready = await evalJs(`!window.beforeReload && document.querySelectorAll(".pick").length === 30 &&
+          document.getElementById("status").textContent.includes("Ready")`).catch(() => false);
+        if (ready) return;
+      }
+      throw new Error("The page did not become ready after a reload");
+    };
+
+    const layout = await evalJs(`
+      (() => {
+        const picker = document.getElementById("lookingFor");
+        const picks = Array.from(picker.querySelectorAll(".pick"));
+        return {
+          visible: picker.checkVisibility() && !picker.closest("details"),
+          abovePost: Boolean(picker.compareDocumentPosition(document.getElementById("discordOutput")) & 4),
+          picks: picks.length,
+          names: new Set(picks.map((b) => b.getAttribute("aria-label") || b.textContent)).size,
+          icons: Array.from(picker.querySelectorAll("img")).filter((i) => i.complete && i.naturalWidth).length,
+        };
+      })()
+    `);
+    if (JSON.stringify(layout) !== JSON.stringify({ visible: true, abovePost: true, picks: 30, names: 30, icons: 12 })) {
+      throw new Error("Unexpected picker layout: " + JSON.stringify(layout));
+    }
+
+    await expectPicker("no picks", { post: yellowPost, count: "8", kept: "", pressed: [], limits: ["0", "0", ""] });
+    await setField("wantMinLevel", 10, "change");
+    await setField("wantMinBoost", 300, "input");
+    await expectPicker("limits only", { post: yellowPost, count: "8", kept: "" });
+    await clickPick("Shield");
+    await clickPick("Dark:DecoyDrone");
+    await expectPicker("picks", {
+      count: "5",
+      kept: "Keeping 3 artifacts you are looking for out of this post.",
+      pressed: ["Shield", "Dark:DecoyDrone"],
+    });
+    const pickedPost = (await pickerState()).post;
+    if (!pickedPost.startsWith("### WTS Artifacts (5)\n") || pickedPost.includes("× 🔵") || !pickedPost.endsWith(
+      "\n\n**WTB** (Lvl 10+, +300% or more)\n• 🔵 **Shield**\n• 🟠 ⬛ Dark **Decoy Drone**")) {
+      throw new Error("Wrong post after picking:\n" + pickedPost);
+    }
+    await setField("wantMaxLevel", 9, "change");
+    await expectPicker("max below min", { limits: ["9", "9", "300"] });
+    await clickPick("Shield");
+    await expectPicker("unpicked", { count: "8", kept: "", pressed: ["Dark:DecoyDrone"] });
+
+    // Picks survive a reload and apply to the next scan
+    await send("Page.enable");
+    await reload();
+    await expectPicker("reload", { pressed: ["Dark:DecoyDrone"], limits: ["9", "9", "300"] });
+    const { root: newRoot } = await send("DOM.getDocument");
+    const { nodeId: newInput } = await send("DOM.querySelector", { nodeId: newRoot.nodeId, selector: "#fileInput" });
+    await send("DOM.setFileInputFiles", {
+      nodeId: newInput,
+      files: [path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png")],
+    });
+    await sleep(300);
+    await evalJs('document.getElementById("scanBtn").click()');
+    await waitForScan();
+    await expectPicker("scan after reload", { count: "2", kept: "Keeping 1 artifact you are looking for out of this post." });
+    await clickPick("Shield");
+    await expectPicker("everything held back", {
+      count: "0",
+      post: "**WTB** (Lvl 9, +300% or more)\n• 🔵 **Shield**\n• 🟠 ⬛ Dark **Decoy Drone**",
+    });
+
+    // Comfortable tap targets and no sideways overflow on a narrow phone
+    await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, deviceScaleFactor: 2, mobile: true });
+    await sleep(300);
+    const narrow = await evalJs(`
+      ({
+        width: innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        bad: Array.from(document.querySelectorAll("#lookingFor button, #lookingFor select, #lookingFor input"))
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            const card = el.closest(".pick-group, #lookingFor").getBoundingClientRect();
+            return box.height < 44 || box.width < 44 || box.right > card.right + 0.5 || el.scrollWidth > el.clientWidth + 1;
+          })
+          .map((el) => el.id || el.dataset.key),
+      })
+    `);
+    if (narrow.width !== 360 || narrow.scrollWidth > 360 || narrow.bad.length) {
+      throw new Error("Picker does not fit a 360px screen: " + JSON.stringify(narrow));
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+
+    await evalJs('document.getElementById("clearPicksBtn").click()');
+    await expectPicker("clear", { count: "3", kept: "", pressed: [], limits: ["0", "0", ""] });
+    if ((await pickerState()).post.includes("WTB")) throw new Error("Clear left a WTB section in the post");
+
+    // Without module icons to compare against, the Dark Decoy Drone badge scans as "Unknown"
+    await evalJs(`
+      (async () => {
+        const src = document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0];
+        (await (await import("./" + src)).loadQsTemplates()).length = 0;
+        document.getElementById("scanBtn").click();
+      })()
+    `);
+    await waitForScan();
+    await clickPick("Light:CerbDrone");
+    await expectPicker("unrecognised QS", {
+      count: "2",
+      kept: "Keeping 1 artifact you are looking for out of this post. " +
+        "Kept because the QS boost was unrecognised: 1× Lvl 11 Drone (Dark).",
+    });
+    if ((await pickerState()).post.includes("nrecognised")) throw new Error("The unrecognised note leaked into the post");
+    await evalJs('document.getElementById("clearPicksBtn").click()');
+    await reload();
+    await expectPicker("reload after clear", { pressed: [], limits: ["0", "0", ""] });
+
+    for (const [stored, pressed] of [
+      ["{not json", []],
+      ["null", []],
+      ['{"types":["Gone","Miner"],"boosts":["Dark:Gone","Light:Laser"],"minLevel":99}', ["Miner", "Light:Laser"]],
+    ]) {
+      await evalJs(`localStorage.setItem("hs_looking_for", ${JSON.stringify(stored)})`);
+      await reload();
+      const actual = (await pickerState()).pressed.sort();
+      if (JSON.stringify(actual) !== JSON.stringify(pressed.sort())) {
+        throw new Error(`Stored picks ${stored} gave ${JSON.stringify(actual)}`);
+      }
+    }
+
+    // Everything the picker loads is precached for offline use
+    const uncached = await evalJs(`
+      (async () => {
+        const name = (await caches.keys()).find((k) => k.startsWith("hs-artifacts-shell-"));
+        const cache = await caches.open(name);
+        const urls = performance.getEntriesByType("resource").map((e) => e.name)
+          .filter((u) => u.startsWith(location.origin) && /scanner\\.js|qs_icons/.test(u));
+        const sw = await (await fetch("./sw.js")).text();
+        const missing = sw.includes(document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0])
+          ? [] : ["sw.js scanner version"];
+        for (const url of urls) if (!(await cache.match(url))) missing.push(url);
+        return urls.length >= 15 ? missing : ["only saw " + urls.join(", ")];
+      })()
+    `);
+    if (uncached.length) throw new Error("Not available offline: " + uncached.join(", "));
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();

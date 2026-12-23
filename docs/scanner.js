@@ -1384,7 +1384,7 @@ export function aggregateArtifacts(fileResults) {
   return items;
 }
 
-const TYPE_EMOJI = {
+export const TYPE_EMOJI = {
   Weapon: "🔴",
   Shield: "🔵",
   Combat: "🟢",
@@ -1394,6 +1394,112 @@ const TYPE_EMOJI = {
   Support: "🟢",
   Transport: "🟡",
 };
+
+export const POLARITY_EMOJI = { Light: "⬜", Dark: "⬛" };
+
+// ---------------------------------------------------------------------------
+// "Looking for" picks: what goes in the WTB section and is held back from WTS
+// ---------------------------------------------------------------------------
+
+export const LOOKING_FOR_TYPES = ["Weapon", "Shield", "Combat", "Drone", "Miner", "Transport"];
+export const MAX_ARTIFACT_LEVEL = 12;
+export const MAX_MIN_BOOST = 999;
+
+const LEGACY_TYPES = { Support: "Combat", Trade: "Transport" };
+
+// One entry per pickable polarity + tech, in display order.
+export function listQsBoosts(modules) {
+  return LOOKING_FOR_TYPES.flatMap((type) =>
+    modules
+      .filter((m) => m.artifact_type === type)
+      .flatMap((m) =>
+        ["Light", "Dark"]
+          .filter((polarity) => (polarity === "Light" ? m.light_qs : m.dark_qs))
+          .map((polarity) => ({ key: `${polarity}:${m.id}`, polarity, tech: m.name, type, icon: m.icon }))
+      )
+  );
+}
+
+export async function loadQsBoosts(basePath = "qs_icons") {
+  const resp = await fetch(`${basePath}/manifest.json?v=8`);
+  if (!resp.ok) throw new Error(`Failed to load ${basePath}/manifest.json (${resp.status})`);
+  return listQsBoosts((await resp.json()).modules);
+}
+
+// Turns anything (saved JSON, form values) into valid settings. Boost keys that no longer exist are
+// dropped, unless the boost list is not available to check them against.
+export function normalizeLookingFor(raw, boosts = null) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const int = (value, max) => {
+    const n = Math.floor(Number(value));
+    return n > 0 ? Math.min(n, max) : 0;
+  };
+  const level = (value) => (int(value, Infinity) <= MAX_ARTIFACT_LEVEL ? int(value, Infinity) : 0);
+  let minLevel = level(src.minLevel);
+  let maxLevel = level(src.maxLevel);
+  if (minLevel && maxLevel && minLevel > maxLevel) [minLevel, maxLevel] = [maxLevel, minLevel];
+  return {
+    types: LOOKING_FOR_TYPES.filter((t) => list(src.types).includes(t)),
+    boosts: boosts
+      ? boosts.map((b) => b.key).filter((key) => list(src.boosts).includes(key))
+      : list(src.boosts).filter((key) => typeof key === "string"),
+    minLevel, // 0 = any
+    maxLevel, // 0 = any
+    minBoost: int(src.minBoost, MAX_MIN_BOOST), // 0 = none
+  };
+}
+
+// Splits scanned artifacts into those to offer and those to keep. `types` are type names and `boosts`
+// are listQsBoosts() entries. The wanted level and minimum boost deliberately play no part here.
+export function splitOffers(aggregated, { types = [], boosts = [] } = {}) {
+  const offered = [];
+  const kept = [];
+  const unrecognised = []; // The part of `kept` that is held back only because its tech is unknown
+  for (const item of aggregated) {
+    const type = LEGACY_TYPES[item.type] || item.type;
+    const unknownTech = item.qs_polarity && (!item.qs_tech || item.qs_tech === "Unknown");
+    if (
+      types.includes(type) ||
+      boosts.some((b) => b.polarity === item.qs_polarity && b.tech === item.qs_tech)
+    ) {
+      kept.push(item);
+    } else if (unknownTech && boosts.some((b) => b.type === type)) {
+      kept.push(item);
+      unrecognised.push(item);
+    } else {
+      offered.push(item);
+    }
+  }
+  return { offered, kept, unrecognised };
+}
+
+function formatWantedLimits({ minLevel = 0, maxLevel = 0, minBoost = 0 }) {
+  const parts = [];
+  const lo = minLevel || 1;
+  const hi = maxLevel || MAX_ARTIFACT_LEVEL;
+  if (lo === hi) parts.push(`Lvl ${lo}`);
+  else if (minLevel && !maxLevel && lo > 1) parts.push(`Lvl ${lo}+`);
+  else if (lo > 1 || hi < MAX_ARTIFACT_LEVEL) parts.push(`Lvl ${lo}-${hi}`);
+  if (minBoost) parts.push(`+${minBoost}% or more`);
+  return parts.length ? ` (${parts.join(", ")})` : "";
+}
+
+function formatWtbLines(lookingFor, style) {
+  const { types = [], boosts = [] } = lookingFor;
+  if (!types.length && !boosts.length) return [];
+  const limits = formatWantedLimits(lookingFor);
+  if (style === "scannable") {
+    return [
+      `**WTB**${limits}`,
+      ...types.map((t) => `• ${TYPE_EMOJI[t]} **${t}**`),
+      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} **${b.tech}**`),
+    ];
+  }
+  const names = [...types, ...boosts.map((b) => `${b.polarity} ${b.tech}`)];
+  if (style === "compact") return [`**[WTB]**${limits} ${names.join(", ")}`];
+  return [`**WTB**${limits}`, ...names.map((name) => `• ${name}`)];
+}
 
 function formatCompactItem(item) {
   const details = [];
@@ -1411,25 +1517,33 @@ function formatScannableLine(item) {
   const boost = item.boost_pct > 0 ? ` \`+${item.boost_pct}%\`` : "";
   let qs = "";
   if (item.qs_polarity) {
-    const moon = item.qs_polarity === "Light" ? "🌕" : "🌑";
     const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
-    qs = ` — ${moon} ${item.qs_polarity}${tech}`;
+    qs = ` — ${POLARITY_EMOJI[item.qs_polarity]} ${item.qs_polarity}${tech}`;
   }
   return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
 }
 
 const TOOL_CREDIT_LINE = "-# Scanned with [HS Artifact Scanner](<https://www.gebrial.ca/hades-star-artifacts/>)";
 
+// `aggregated` holds only the artifacts to offer; `lookingFor` takes the same picks as splitOffers()
+// plus the wanted minLevel, maxLevel and minBoost.
 export function formatDiscordMessage(
   aggregated,
-  { style = "scannable", want = "", ign = "", note = "", includeCredit = false } = {}
+  { style = "scannable", lookingFor = {}, ign = "", note = "", includeCredit = false } = {}
 ) {
   const total = aggregated.reduce((acc, it) => acc + it.qty, 0);
-  if (total === 0) return "No artifacts detected.";
+  const wtbLines = formatWtbLines(lookingFor, style);
+  if (total === 0 && !wtbLines.length) return "No artifacts detected.";
 
   const ignClean = ign.trim();
-  const wantClean = want.trim();
   const noteClean = note.trim();
+
+  if (total === 0) {
+    const lines = [...wtbLines];
+    if (noteClean) lines.push(noteClean);
+    if (includeCredit) lines.push(TOOL_CREDIT_LINE);
+    return lines.join("\n");
+  }
 
   if (style === "table") {
     const rows = aggregated.map((it) => [
@@ -1452,7 +1566,7 @@ export function formatDiscordMessage(
       ...rows.map(padRow),
       "```",
     ];
-    if (wantClean) lines.push(`**WTB:** ${wantClean}`);
+    lines.push(...wtbLines);
     if (noteClean) lines.push(noteClean);
     if (includeCredit) lines.push(TOOL_CREDIT_LINE);
     return lines.join("\n");
@@ -1473,7 +1587,7 @@ export function formatDiscordMessage(
       const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
       lines.push(`• **${label}:** ${items.map(formatCompactItem).join(", ")}`);
     }
-    if (wantClean) lines.push(`**[WTB]** ${wantClean}`);
+    lines.push(...wtbLines);
     if (noteClean) lines.push(noteClean);
     if (includeCredit) lines.push(TOOL_CREDIT_LINE);
     return lines.join("\n");
@@ -1489,8 +1603,8 @@ export function formatDiscordMessage(
     lines.push(`**${label}**`);
     for (const it of items) lines.push(formatScannableLine(it));
   }
-  if (wantClean || noteClean || includeCredit) lines.push("");
-  if (wantClean) lines.push(`**WTB:** ${wantClean}`);
+  if (wtbLines.length || noteClean || includeCredit) lines.push("");
+  lines.push(...wtbLines);
   if (noteClean) lines.push(noteClean);
   if (includeCredit) lines.push(TOOL_CREDIT_LINE);
   return lines.join("\n");

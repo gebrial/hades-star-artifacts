@@ -1,23 +1,31 @@
 const SHELL_CACHE_PREFIX = "hs-artifacts-shell-";
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v11`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v12`;
 const SHARE_CACHE = "hs-artifacts-shared-v1";
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 
+const QS_MANIFEST = "./qs_icons/manifest.json?v=8";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./scanner.js?v=20",
+  "./scanner.js?v=21",
   "./qs_icons/silhouettes.json?v=8",
+  QS_MANIFEST,
   "./manifest.webmanifest",
   "./favicon.svg",
   "./icon-192.png",
   "./icon-512.png",
 ];
 
+async function cacheShell() {
+  const cache = await caches.open(SHELL_CACHE);
+  await cache.addAll(SHELL_ASSETS);
+  // The "Looking for" picker shows the icons of the QS-capable modules
+  const { modules } = await (await cache.match(QS_MANIFEST)).json();
+  await cache.addAll(modules.filter((m) => m.light_qs || m.dark_qs).map((m) => `./qs_icons/${m.icon}`));
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
-  );
+  event.waitUntil(cacheShell().then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
