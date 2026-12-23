@@ -248,16 +248,38 @@ function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
 
   // 1. Check Light QS badge (bright white rounded square). The red channel is checked so the
   // cyan scrollbar beside the last card, which is just as bright, does not stretch the crop.
+  // Only the largest connected bright area counts, so highlights on a nearby pink or yellow ring
+  // do not stretch it either.
+  const bright = new Uint8Array(sw * sh);
+  for (let i = 0; i < bright.length; i++) {
+    if (gray[i] >= 205 && imgData[i * 4] >= 190) bright[i] = 1;
+  }
   let lCount = 0, lx0 = sw, ly0 = sh, lx1 = -1, ly1 = -1;
-  for (let y = 0; y < sh; y++) {
-    for (let x = 0; x < sw; x++) {
-      if (gray[y * sw + x] >= 205 && imgData[(y * sw + x) * 4] >= 190) {
-        lCount++;
-        if (x < lx0) lx0 = x;
-        if (x > lx1) lx1 = x;
-        if (y < ly0) ly0 = y;
-        if (y > ly1) ly1 = y;
+  for (let start = 0; start < bright.length; start++) {
+    if (!bright[start]) continue;
+    bright[start] = 0;
+    const stack = [start];
+    let count = 0, bx0 = sw, by0 = sh, bx1 = -1, by1 = -1;
+    while (stack.length) {
+      const i = stack.pop();
+      const x = i % sw;
+      const y = (i - x) / sw;
+      count++;
+      if (x < bx0) bx0 = x;
+      if (x > bx1) bx1 = x;
+      if (y < by0) by0 = y;
+      if (y > by1) by1 = y;
+      const neighbours = [x > 0 ? i - 1 : -1, x < sw - 1 ? i + 1 : -1, i - sw, i + sw];
+      for (const n of neighbours) {
+        if (n >= 0 && n < bright.length && bright[n]) {
+          bright[n] = 0;
+          stack.push(n);
+        }
       }
+    }
+    if (count > lCount) {
+      lCount = count;
+      [lx0, ly0, lx1, ly1] = [bx0, by0, bx1, by1];
     }
   }
   if (lCount >= sw * sh * 0.12) {

@@ -19,6 +19,7 @@ const REQUIRED_SAMPLES = [
   "23303_gauss_1.png",
   "23304_arrakis_1.png",
   "23305_arrakis.png",
+  "23306_research_station.png",
   "23309_storage_station.png",
   "23311_storage_scrolled.png",
 ];

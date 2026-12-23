@@ -842,6 +842,64 @@ async function run() {
       })()
     `);
     if (uncached.length) throw new Error("Not available offline: " + uncached.join(", "));
+
+    // Artifacts being researched are in use, so the full Research Station screen lists nothing. Cropped to
+    // its cards, the same screenshot covers eight different QS badges.
+    const researchPath = path.join(PROJECT_ROOT, "samples", "23306_research_station.png");
+    if (fs.existsSync(researchPath)) {
+      const scanResearch = async (name, top, height) => {
+        await evalJs(`
+          (async () => {
+            document.getElementById("clearBtn").click();
+            const png = await (await fetch("data:image/png;base64,${fs.readFileSync(researchPath).toString("base64")}")).blob();
+            const bitmap = await createImageBitmap(png);
+            const canvas = document.createElement("canvas");
+            canvas.width = bitmap.width;
+            canvas.height = ${height} || bitmap.height;
+            canvas.getContext("2d").drawImage(bitmap, 0, -${top});
+            const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+            const upload = new DataTransfer();
+            upload.items.add(new File([blob], "${name}", { type: "image/png" }));
+            const fileInput = document.getElementById("fileInput");
+            fileInput.files = upload.files;
+            fileInput.dispatchEvent(new Event("change"));
+            document.getElementById("scanBtn").click();
+          })()
+        `);
+        let status = "";
+        for (let i = 0; i < 80; i++) {
+          status = await evalJs('document.getElementById("status").textContent');
+          if (/^(Done|Scan failed)/.test(status)) break;
+          await sleep(250);
+        }
+        return evalJs(`({
+          status: document.getElementById("status").textContent,
+          warnings: document.getElementById("scanWarnings").textContent.trim(),
+          rows: Array.from(document.querySelectorAll(".planet-card tbody tr"), tr =>
+            Array.from(tr.querySelectorAll("td"), td => td.textContent.trim())),
+        })`);
+      };
+      const full = await scanResearch("research-full.png", 0, 0);
+      if (!full.status.startsWith("Done") || full.rows.length ||
+          full.warnings !== "research-full.png: No artifacts detected in this screenshot.") {
+        throw new Error("The Research Station screen should list no artifacts: " + JSON.stringify(full));
+      }
+      const cards = await scanResearch("research-cards.png", 545, 765);
+      const expectedCards = [
+        ["Miner", "Lvl 11", "+358%", "Dark QS: Hydro Rocket"],
+        ["Drone", "Lvl 11", "+358%", "Light QS: Decoy Drone"],
+        ["Shield", "Lvl 11", "+358%", "Dark QS: Omega Shield"],
+        ["Weapon", "Lvl 11", "+258%", "Light QS: Rocket Launcher"],
+        ["Shield", "Lvl 11", "+258%", "Dark QS: Mirror Shield"],
+        ["Combat", "Lvl 11", "+358%", "Dark QS: Delta Rocket"],
+        ["Miner", "Lvl 11", "+358%", "Light QS: Crunch"],
+        ["Weapon", "Lvl 11", "+258%", "Light QS: Laser"],
+      ];
+      if (JSON.stringify(cards.rows) !== JSON.stringify(expectedCards)) {
+        throw new Error("Research Station badges were misread: " + JSON.stringify(cards));
+      }
+    }
+
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();
