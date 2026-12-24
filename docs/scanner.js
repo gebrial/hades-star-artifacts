@@ -1472,6 +1472,8 @@ function compareArtifacts(a, b) {
     || b.boost_pct - a.boost_pct;
 }
 
+const MAX_BOOST_SPREAD = 20; // percentage points between the lowest and highest boost in a row
+
 function groupBoosts(items) {
   const groups = [];
   for (const item of [...items].sort(compareArtifacts)) {
@@ -1479,7 +1481,8 @@ function groupBoosts(items) {
     if (group && group.level === item.level && group.type === item.type
         && (group.qs_polarity || "") === (item.qs_polarity || "")
         && (group.qs_tech || "") === (item.qs_tech || "")
-        && group.boost_pct * 5 <= item.boost_pct * 6) {
+        && Boolean(group.boost_pct) === Boolean(item.boost_pct) // 0 means no boost was read
+        && group.boost_pct - item.boost_pct <= MAX_BOOST_SPREAD) {
       group.minBoost = item.boost_pct;
       group.qty += item.qty;
     } else {
@@ -1630,11 +1633,15 @@ export function describeLookingFor(lookingFor) {
   return names.length ? names.join(", ") + formatWantedLimits(lookingFor) : "";
 }
 
+// Em space + three-per-em space, close to the 1.375em width of a Discord emoji. Keeps the columns lined
+// up on rows without a QS tech or polarity, where a symbol could be mistaken for a polarity square.
+const EMPTY_EMOJI = "\u2003\u2004";
+
 function formatServerArtifact(type, tech, polarity) {
   return [TYPE_EMOJI[type] || `**${type}**`,
-    tech && formatTech(tech, true, true),
-    POLARITY_EMOJI[polarity],
-  ].filter(Boolean).join(" ");
+    tech ? formatTech(tech, true, true) : EMPTY_EMOJI,
+    POLARITY_EMOJI[polarity] || EMPTY_EMOJI,
+  ].join(" ");
 }
 
 function formatWtbLines(lookingFor, style, serverTechEmojis) {
@@ -1645,7 +1652,7 @@ function formatWtbLines(lookingFor, style, serverTechEmojis) {
     if (serverTechEmojis) {
       return [
         `**WTB**${limits}`,
-        ...types.map((type) => `• ${formatServerArtifact(type)}`),
+        ...types.map((type) => `• ${TYPE_EMOJI[type]} **Any ${type}**`),
         ...boosts.map((b) => `• ${formatServerArtifact(b.type, b.tech, b.polarity)}`),
       ];
     }

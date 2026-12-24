@@ -567,6 +567,15 @@ async function run() {
           check(style + " grouped boost count", /5[x\u00d7]/.test(rangeLine), true);
           check(style + " boost outside range", lines.some((line) => line.includes("+99%")), true);
         }
+        check("boosts 60 points apart stay separate",
+          post([art("Weapon", null, null, 11, 360), art("Weapon", null, null, 11, 300)], "scannable").slice(2),
+          ["• 1× 🔴 **Weapon** \`+360%\`", "• 1× 🔴 **Weapon** \`+300%\`"]);
+        check("boosts 20 points apart share a row",
+          post([art("Weapon", null, null, 11, 100), art("Weapon", null, null, 11, 80)], "scannable").slice(2),
+          ["• 2× 🔴 **Weapon** \`+80%–+100%\`"]);
+        check("unread boost stays separate",
+          post([art("Weapon", null, null, 11, 10), art("Weapon", null, null, 11, 0)], "scannable").slice(2),
+          ["• 1× 🔴 **Weapon** \`+10%\`", "• 1× 🔴 **Weapon**"]);
         for (const style of ["scannable", "compact"]) {
           const sfa = formatDiscordMessage([decoy], { style, lookingFor: picks, serverTechEmojis: true });
           check(style + " SFA offer", sfa.includes(":6DecoyDrone:") && !sfa.includes("Decoy Drone"), true);
@@ -577,9 +586,9 @@ async function run() {
           lookingFor: picks, serverTechEmojis: true,
         });
         check("SFA scannable rows", sfaScannable.split("\\n").filter((line) => line.startsWith("•")), [
-          "• 🔵 1× \`+358%\`",
+          "• 🔵 \u2003\u2004 \u2003\u2004 1× \`+358%\`",
           "• 🟠 :6DecoyDrone: ⬛ 1× \`+360%\`",
-          "• 🔴",
+          "• 🔴 **Any Weapon**",
           "• 🔴 :3Laser: ⬛",
           "• 🟣 :2Crunch: ⬜",
         ]);
