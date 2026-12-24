@@ -181,14 +181,15 @@ async function run() {
     console.log("PWA + SHARE TARGET CHECK OK:", JSON.stringify(pwaCheck));
 
     // Record analytics calls, and let copying succeed in headless Chrome. The real tracker loads late and must not replace this.
-    const stubAnalytics = () => evalJs(`
+    const analyticsStub = `
       window.tracked = [];
       Object.defineProperty(window, "umami", {
         configurable: true, get: () => ({ track: (event, data) => { tracked.push([event, data ?? null]); } }), set() {},
       });
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
       undefined;
-    `);
+    `;
+    const stubAnalytics = () => evalJs(analyticsStub);
     const takeTracked = () => evalJs("tracked.splice(0)");
     const expectTracked = async (label, expected) => {
       const actual = await takeTracked();
@@ -264,7 +265,7 @@ async function run() {
       })()
     `);
     await expectTracked("first scan", [
-      ["scan_started", null],
+      ["scan_started", { source: "picker", installed: false }],
       ["scan_outcome", { result: "artifacts_found", screen: "mixed", screenshot_count: SAMPLES.length, unknown_qs: 0 }],
     ]);
     await evalJs(`
@@ -409,6 +410,22 @@ async function run() {
     `);
     if (!pasteStatus.startsWith("Done") || JSON.stringify(pastedRows) !== JSON.stringify(desktopStorageRows)) {
       throw new Error("Resized desktop clipboard scan failed: " + pasteStatus + " " + JSON.stringify(pastedRows));
+    }
+    await expectTracked("uploaded and pasted scan", [
+      ["scan_started", { source: "mixed", installed: false }],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 2, unknown_qs: 0 }],
+    ]);
+    // Dismissing the Install App prompt must not credit the button for a later install from the browser menu
+    for (const [outcome, via] of [["dismissed", "browser"], ["accepted", "button"]]) {
+      await evalJs(`
+        window.dispatchEvent(Object.assign(new Event("beforeinstallprompt"), {
+          prompt() {}, userChoice: Promise.resolve({ outcome: "${outcome}" }),
+        }));
+        document.getElementById("installBtn").click();
+      `);
+      await sleep(100);
+      await evalJs('window.dispatchEvent(new Event("appinstalled"))');
+      await expectTracked(`install after ${outcome} prompt`, [["app_installed", { via }]]);
     }
     const visibleWarning = await evalJs(`
       (() => {
@@ -900,7 +917,7 @@ async function run() {
     `);
     await waitForScan();
     await expectTracked("unrecognised QS scan", [
-      ["scan_started", null],
+      ["scan_started", { source: "picker", installed: false }],
       ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 1 }],
     ]);
     await clickPick("Light:CerbDrone");
@@ -992,11 +1009,43 @@ async function run() {
     await evalJs('window.Tesseract = undefined; document.getElementById("scanBtn").click()');
     await waitForScan();
     await expectTracked("OCR failure and retry", [
-      ["scan_started", null],
+      ["scan_started", { source: "picker", installed: false }],
       ["scan_outcome", { result: "error", error_stage: "ocr_load", screenshot_count: 1 }],
-      ["scan_started", null],
+      ["scan_started", { source: "picker", installed: false }],
       ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 0 }],
     ]);
+
+    // Shares arrive through a redirect, so record analytics from the start of each page load
+    const { identifier: shareStub } = await send("Page.addScriptToEvaluateOnNewDocument", { source: analyticsStub });
+    const openShare = async (query, status) => {
+      await evalJs(`window.beforeReload = true; location.href = "./?${query}"; undefined`);
+      for (let i = 0; i < 80; i++) {
+        await sleep(250);
+        const ready = await evalJs(`!window.beforeReload && document.readyState === "complete" &&
+          document.getElementById("thumbs").childElementCount + ":" + location.search`).catch(() => false);
+        if (ready === status) return;
+      }
+      throw new Error("The shared page did not load: " + query);
+    };
+    await openShare("share_error=no_images", "0:");
+    await expectTracked("failed share", [["share_failed", { reason: "no_images" }]]);
+    const sharedBatch = await evalJs(`
+      (async () => {
+        const png = await (await fetch("data:image/png;base64,${storagePng}")).blob();
+        const body = new FormData();
+        body.append("screenshots", new File([png], "shared.png", { type: "image/png" }));
+        const resp = await fetch("./share-target", { method: "POST", body });
+        return new URL(resp.url).search.slice(1);
+      })()
+    `);
+    await openShare(sharedBatch, "1:");
+    await evalJs('document.getElementById("scanBtn").click()');
+    await waitForScan();
+    await expectTracked("shared scan", [
+      ["scan_started", { source: "share", installed: false }],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 0 }],
+    ]);
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: shareStub });
 
     // Everything the picker loads is precached for offline use. Run the worker's own precache step into
     // an empty cache, because its fetch handler has already cached whatever this page loaded.

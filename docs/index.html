@@ -401,7 +401,7 @@
           <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner, Transport), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
           <li><strong>Artifact Storage Station:</strong> Reads stored artifact cards (including scrolled rows), level badges, boost %, and Light/Dark QS tech badges.</li>
           <li><strong>Looking for:</strong> Pick artifact types or Light/Dark QS boosts you want. They are listed as WTB, and matching artifacts of yours are left out of WTS. The level and boost limits only describe what you want from others. Your picks are saved in this browser.</li>
-          <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scans (screen type, screenshot count, duration, unrecognised QS boosts, and where a failure happened), misread reports, and copies with the post options used. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
+          <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scans (screen type, screenshot count, duration, unrecognised QS boosts, how screenshots were added, whether the installed app was used, and where a failure happened), app installs, failed shares, misread reports, and copies with the post options used. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
           <li><strong>Discord-ready formats:</strong> Switch instantly between Scannable (color-coded emoji list), Table (aligned columns), and Compact (1 line per level).</li>
         </ul>
       </details>
@@ -468,6 +468,7 @@
     }
 
     let deferredInstallPrompt = null;
+    let installButtonUsed = false;
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
       deferredInstallPrompt = e;
@@ -475,9 +476,11 @@
     });
     installBtn.addEventListener("click", async () => {
       if (!deferredInstallPrompt) return;
+      installButtonUsed = true;
       deferredInstallPrompt.prompt();
       try {
-        await deferredInstallPrompt.userChoice;
+        const { outcome } = await deferredInstallPrompt.userChoice;
+        if (outcome === "dismissed") installButtonUsed = false;
       } catch {}
       deferredInstallPrompt = null;
       installBtn.classList.add("hidden");
@@ -485,6 +488,7 @@
     window.addEventListener("appinstalled", () => {
       deferredInstallPrompt = null;
       installBtn.classList.add("hidden");
+      void trackUsage("app_installed", { via: installButtonUsed ? "button" : "browser" });
     });
 
     // Consume screenshots shared via Android Web Share Target (?share_batch=<id> or ?share_error=...)
@@ -501,6 +505,7 @@
       window.history.replaceState({}, "", cleanUrl.toString());
 
       if (shareError) {
+        void trackUsage("share_failed", { reason: shareError === "no_images" ? "no_images" : "not_received" });
         statusEl.className = "status error";
         statusEl.textContent =
           shareError === "no_images"
@@ -525,17 +530,19 @@
           sharedFiles.push(new File([blob], name, { type: mime }));
           await cache.delete(req);
         }
-        const added = addFiles(sharedFiles);
+        const added = addFiles(sharedFiles, "share");
         if (added > 0) {
           statusEl.className = "status";
           statusEl.textContent = `Loaded ${added} shared screenshot(s) — tap Scan Artifacts!`;
         } else {
           statusEl.className = "status error";
           statusEl.textContent = "Shared files were not recognized as supported images.";
+          void trackUsage("share_failed", { reason: "no_images" });
         }
       } catch (err) {
         statusEl.className = "status error";
         statusEl.textContent = `Failed to load shared screenshots: ${err.message}`;
+        void trackUsage("share_failed", { reason: "not_loaded" });
       }
     }
     loadSharedScreenshots();
@@ -547,6 +554,7 @@
     } catch {}
 
     let queuedFiles = [];
+    const fileSources = new WeakMap(); // how each file was added: picker, drop, paste or share
     let lastAggregated = null;
     let lastScanResults = [];
     let qsTemplates = [];
@@ -565,7 +573,7 @@
 
     const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 
-    function addFiles(fileList) {
+    function addFiles(fileList, source) {
       if (isScanning) return 0;
       let added = 0;
       for (const f of fileList) {
@@ -573,6 +581,7 @@
         const isImg = (f.type && f.type.startsWith("image/")) || IMAGE_EXT_RE.test(f.name || "");
         if (isImg) {
           queuedFiles.push(f);
+          fileSources.set(f, source);
           added++;
         }
       }
@@ -615,7 +624,7 @@
 
     dropzone.addEventListener("click", () => { if (!isScanning) fileInput.click(); });
     fileInput.addEventListener("change", (e) => {
-      addFiles(e.target.files);
+      addFiles(e.target.files, "picker");
       fileInput.value = "";
     });
     dropzone.addEventListener("dragover", (e) => {
@@ -626,7 +635,7 @@
     dropzone.addEventListener("drop", (e) => {
       e.preventDefault();
       dropzone.classList.remove("dragover");
-      addFiles(e.dataTransfer.files);
+      addFiles(e.dataTransfer.files, "drop");
     });
 
     window.addEventListener("paste", (e) => {
@@ -639,7 +648,7 @@
           if (blob) pasted.push(new File([blob], `clipboard_${Date.now()}.png`, { type: blob.type }));
         }
       }
-      if (pasted.length) addFiles(pasted);
+      if (pasted.length) addFiles(pasted, "paste");
     });
 
     clearBtn.addEventListener("click", () => {
@@ -825,6 +834,10 @@
 
     async function trackUsage(event, data) {
       try {
+        // The tracker script loads alongside the page, so early events wait for it
+        if (document.readyState !== "complete") {
+          await new Promise((resolve) => window.addEventListener("load", resolve, { once: true }));
+        }
         await window.umami?.track(event, data);
       } catch {
         // Analytics is optional, including when the app runs offline.
@@ -845,8 +858,13 @@
     scanBtn.addEventListener("click", async () => {
       if (!queuedFiles.length || isScanning) return;
       isScanning = true;
-      void trackUsage("scan_started");
       const batch = queuedFiles.slice();
+      const sources = new Set(batch.map((f) => fileSources.get(f)));
+      void trackUsage("scan_started", {
+        source: sources.size > 1 ? "mixed" : [...sources][0],
+        // iOS reports installed apps through navigator.standalone
+        installed: window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
+      });
       renderThumbs(false);
       statusEl.className = "status";
       const onProgress = (msg) => { statusEl.textContent = msg; };
