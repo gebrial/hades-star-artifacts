@@ -419,24 +419,25 @@ function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, thres
   let bestName = null;
   let bestRaw = -1;
   let bestRank = -1;
+  let isPossible = false; // Can this artifact type have the matched tech?
   for (const t of templates) {
     const raw = nccScore(sil, t.silhouette);
     if (raw < threshold) continue; // Validate threshold BEFORE applying ranking priors
     let bonus = 0;
     if (t.qsEnabled) bonus += 0.06;
-    if (artifactType && t.artifactType && t.artifactType.toLowerCase() === artifactType.toLowerCase()) {
-      bonus += 0.06;
-    }
+    const isSameType = Boolean(artifactType && t.artifactType && t.artifactType.toLowerCase() === artifactType.toLowerCase());
+    if (isSameType) bonus += 0.06;
     const rank = raw + bonus;
     if (rank > bestRank) {
       bestRank = rank;
       bestRaw = raw;
       bestName = t.name;
+      isPossible = isSameType && t.qsEnabled;
     }
   }
   return bestName !== null
-    ? { name: bestName, score: bestRaw }
-    : { name: null, score: 0 };
+    ? { name: bestName, score: bestRaw, isPossible }
+    : { name: null, score: 0, isPossible: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -1631,7 +1632,7 @@ function readQsBadge(ctx, imgW, imgH, [x0, y0, x1, y1], templates, artType) {
     tech: match.name || "Unknown",
     score: Number(match.score.toFixed(3)),
     bbox: found.bbox,
-    uncertain: match.score < QS_CERTAIN_SCORE,
+    uncertain: match.score < QS_CERTAIN_SCORE || !match.isPossible,
   };
 }
 
@@ -1663,7 +1664,19 @@ function buildScanResult(srcCanvas, filename, includeDebug, { planet, locationKe
   };
 }
 
-export async function scanScreenshotFile(file, templates, { includeDebug = true, onProgress } = {}) {
+/** Identify a file by its content. Null where the browser has no SubtleCrypto, as on plain HTTP. */
+async function hashFile(file) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function scanScreenshotFile(file, templates, options = {}) {
+  const [result, fileHash] = await Promise.all([scanImage(file, templates, options), hashFile(file)]);
+  return { ...result, fileHash };
+}
+
+async function scanImage(file, templates, { includeDebug = true, onProgress } = {}) {
   const bitmap = await createImageBitmap(file);
   const srcCanvas = document.createElement("canvas");
   srcCanvas.width = bitmap.width;

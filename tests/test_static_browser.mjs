@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { checkDedupe } from "./test_dedupe.mjs";
 
 const BASE_URL = process.argv[2] || "http://localhost:8080/";
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
@@ -259,8 +260,222 @@ async function checkHeadersAndUncertainty(evalJs) {
   if (failures.length) throw new Error("Header and uncertainty assertions failed:\n" + failures.join("\n"));
 }
 
+/** What the page shows about the last scan. */
+const PAGE_STATE = `
+  (() => {
+    const byId = (id) => document.getElementById(id);
+    return {
+      status: byId("status").textContent,
+      total: Number(byId("totalCount").textContent),
+      kept: byId("keptSummary").textContent,
+      post: byId("discordOutput").value,
+      isOptionVisible: byId("mergeOption").checkVisibility(),
+      isChecked: byId("mergeOverlaps").checked,
+      warnings: Array.from(byId("scanWarnings").children, (el) => el.textContent),
+      cards: Array.from(document.querySelectorAll(".planet-card"), (card) => ({
+        meta: card.querySelector(".planet-meta").textContent,
+        rows: card.querySelectorAll("tbody tr").length,
+        alsoIn: Array.from(card.querySelectorAll("tr.merged-row .also-in"), (td) => td.textContent),
+      })),
+    };
+  })()
+`;
+
+const sumOf = (cards, count) => cards.reduce((sum, card) => sum + count(card), 0);
+
+function assertEqual(label, actual, expected) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`${label}:\n  expected: ${JSON.stringify(expected)}\n  actual:   ${JSON.stringify(actual)}`);
+  }
+}
+
+/** Switch merging off and on again with all samples and fixtures scanned together. */
+async function checkMergedSamples(evalJs) {
+  // Reading the page in the same task as the click shows that nothing is scanned again.
+  const toggle = `document.getElementById("mergeOverlaps").click()`;
+  const on = await evalJs(PAGE_STATE);
+  await evalJs(`document.querySelectorAll(".debug-details")[1].open = true`);
+  const off = await evalJs(`${toggle}; ${PAGE_STATE}`);
+  const isDetailsOpen = await evalJs(`document.querySelectorAll(".debug-details")[1].open`);
+  const again = await evalJs(`${toggle}; ${PAGE_STATE}`);
+  await evalJs(`document.querySelectorAll(".debug-details")[1].open = false`);
+  console.log(`MERGED COUNTS: ${on.total} with merging, ${off.total} without`);
+  console.log("MERGE WARNINGS:", JSON.stringify(on.warnings));
+
+  const rows = sumOf(on.cards, (card) => card.rows);
+  const merged = sumOf(on.cards, (card) => card.alsoIn.length);
+  assertEqual("Merge option on", [on.isOptionVisible, on.isChecked], [true, true]);
+  assertEqual("Merge option off", [off.isOptionVisible, off.isChecked], [true, false]);
+  // The fixtures alone show 2 + 2 Shipments, 8 + 9 stored, 1 carried, 3 + 8 other cards.
+  const expectedOn = missingSamples.size === 0 ? 51 : missingSamples.size === OPTIONAL_SAMPLES.length ? 33 : on.total;
+  assertEqual("Artifacts with merging", [on.total, rows - merged], [expectedOn, expectedOn]);
+  assertEqual("Artifacts without merging", [off.total, sumOf(off.cards, (card) => card.alsoIn.length)], [rows, 0]);
+  const done = (state) => `Done \u2014 found ${state.total} artifact(s) across ${SAMPLES.length} screenshot(s).`;
+  assertEqual("Status with merging", on.status, `${done(on)} Merged ${merged} repeat(s).`);
+  assertEqual("Status without merging", off.status, done(off));
+  for (const state of [on, off]) {
+    if (!state.post.includes(`WTS Artifacts (${state.total})`)) throw new Error("Wrong total in the post:\n" + state.post);
+  }
+  assertEqual("Warnings without merging", off.warnings, []);
+  if (!isDetailsOpen) throw new Error("Switching merging closed an open verification screenshot");
+  assertEqual("Page after switching merging off and on", again, on);
+
+  // Picks hold back the same artifacts either way, counted once or in every screenshot.
+  await evalJs(`document.querySelector('.pick[data-key="Transport"]').click()`);
+  const pickedOn = await evalJs(PAGE_STATE);
+  const pickedOff = await evalJs(`${toggle}; ${PAGE_STATE}`);
+  await evalJs(`${toggle}; document.getElementById("clearPicksBtn").click()`);
+  for (const [picked, all, held] of [[pickedOn, on, 4], [pickedOff, off, 6]]) {
+    assertEqual("Transports looked for", [picked.total, picked.kept, picked.status],
+      [all.total - held, `Keeping ${held} artifacts you are looking for out of this post.`, all.status]);
+    if (!picked.post.includes(`WTS Artifacts (${picked.total})`) || !picked.post.endsWith("**WTB**\n• 🟡 **Transport**")) {
+      throw new Error("Wrong post with a pick:\n" + picked.post);
+    }
+  }
+  assertEqual("Page after clearing the pick", await evalJs(PAGE_STATE), on);
+}
+
+/** Upload edited pictures through the page, scan them and return what it shows. */
+async function scanInPage(evalJs, shots) {
+  const files = shots.map(({ name, file, edit = null }) => ({
+    name, edit, png: fs.readFileSync(file).toString("base64"),
+  }));
+  await evalJs(`
+    (async () => {
+      document.getElementById("clearBtn").click();
+      const upload = new DataTransfer();
+      for (const { name, edit, png } of ${JSON.stringify(files)}) {
+        let blob = await (await fetch("data:image/png;base64," + png)).blob();
+        if (edit) {
+          const bitmap = await createImageBitmap(blob);
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const context = canvas.getContext("2d");
+          context.drawImage(bitmap, 0, 0);
+          new Function("context", "canvas", edit)(context, canvas);
+          blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        }
+        upload.items.add(new File([blob], name, { type: "image/png" }));
+      }
+      const fileInput = document.getElementById("fileInput");
+      fileInput.files = upload.files;
+      fileInput.dispatchEvent(new Event("change"));
+      document.getElementById("scanBtn").click();
+    })()
+  `);
+  for (let i = 0; i < 160; i++) {
+    const state = await evalJs(PAGE_STATE);
+    if (state.status.startsWith("Done")) return state;
+    if (state.status.startsWith("Scan failed")) break;
+    await sleep(250);
+  }
+  throw new Error("Scan did not finish: " + (await evalJs(PAGE_STATE)).status);
+}
+
+async function checkMergeOption(evalJs, send) {
+  const fixture = (name) => path.join(PROJECT_ROOT, "tests", "fixtures", name);
+  await evalJs(`
+    document.getElementById("planetResults").closest("details").open = true;
+    document.getElementById("clearPicksBtn").click();
+  `);
+
+  // A container of three rows, seen as rows 1-2 and rows 2-3. The second view moves row 2 to the top
+  // and puts the first row, with its first card replaced by a Miner, below it.
+  const container = fixture("artifact-container.png");
+  const scrolled = [
+    { name: "top.png", file: container },
+    {
+      name: "bottom.png",
+      file: container,
+      edit: `
+        const [first, second] = [185, 442].map((y) => context.getImageData(30, y, 550, 235));
+        context.putImageData(second, 30, 185);
+        context.putImageData(first, 30, 442);
+        context.drawImage(canvas, 455, 442, 124, 235, 37, 442, 124, 235);
+      `,
+    },
+  ];
+  for (const shots of [scrolled, [...scrolled].reverse()]) {
+    const state = await scanInPage(evalJs, shots);
+    assertEqual("Scrolled container", [state.total, sumOf(state.cards, (card) => card.alsoIn.length)], [12, 4]);
+    if (state.warnings.length !== 1 || !/Artifact Container: .*no total confirms/.test(state.warnings[0])) {
+      throw new Error("Expected one warning about the container: " + JSON.stringify(state.warnings));
+    }
+  }
+
+  // On a phone the notes stay inside their card.
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, deviceScaleFactor: 2, mobile: true });
+  const narrow = await evalJs(`
+    ({
+      page: document.documentElement.scrollWidth,
+      outside: Array.from(document.querySelectorAll(".planet-card td, .planet-card th"))
+        .filter((el) => el.getBoundingClientRect().right > el.closest(".planet-card").getBoundingClientRect().right).length,
+      notes: Array.from(document.querySelectorAll(".merged-row .also-in")).filter((el) => el.checkVisibility()).length,
+    })
+  `);
+  await send("Emulation.clearDeviceMetricsOverride");
+  assertEqual("Merged rows on a phone", narrow, { page: 360, outside: 0, notes: 4 });
+
+  // The checkbox works with its label and the Space key.
+  const label = await evalJs(`document.getElementById("mergeOverlaps").labels[0].textContent.trim()`);
+  assertEqual("Merge option label", label, "Merge overlapping screenshots");
+  await evalJs(`document.getElementById("mergeOverlaps").focus()`);
+  const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
+  await send("Input.dispatchKeyEvent", { type: "keyDown", text: " ", ...space });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...space });
+  const off = await evalJs(PAGE_STATE);
+  assertEqual("Scrolled container after pressing Space", [off.isChecked, off.total, off.warnings], [false, 16, []]);
+
+  // Clear switches merging on again and leaves nothing behind.
+  await evalJs(`document.getElementById("clearBtn").click()`);
+  const cleared = await evalJs(PAGE_STATE);
+  assertEqual("Merge option after Clear",
+    [cleared.isChecked, cleared.isOptionVisible, cleared.warnings, cleared.cards], [true, false, [], []]);
+
+  // The same file twice is a repeat even though its planet name is not visible.
+  const stacked = fixture("stacked-shipments.png");
+  const twice = await scanInPage(evalJs, [{ name: "a.png", file: stacked }, { name: "b.png", file: stacked }]);
+  assertEqual("Same file twice", [twice.total, twice.cards.map((card) => card.alsoIn), twice.warnings],
+    [2, [[], ["also in a.png", "also in a.png"]], []]);
+
+  // A stored Combat was replaced between these two views, so 9 different artifacts pass through a storage
+  // of 8. The upper row of the second view shows no pills and is not read. Both views show one carried card.
+  const changed = await scanInPage(evalJs, ["social-panel", "scrolled-qs"].map((name) =>
+    ({ name: `${name}.png`, file: fixture(`desktop-storage-${name}.png`) })));
+  assertEqual("Storage that changed", [changed.total, sumOf(changed.cards, (card) => card.rows)], [10, 14]);
+  if (changed.warnings.length !== 2 || !/Station: the contents seem to have changed/.test(changed.warnings[0]) ||
+      !/\(carried\): .*no total confirms/.test(changed.warnings[1])) {
+    throw new Error("Wrong warnings for the changed storage: " + JSON.stringify(changed.warnings));
+  }
+
+  // Nothing to merge, so no checkbox.
+  const single = await scanInPage(evalJs, [{ name: "a.png", file: container }]);
+  assertEqual("One screenshot", [single.total, single.isOptionVisible, single.warnings], [8, false, []]);
+
+  // Six shipments seen as rows 1-4 and rows 2-6. A seventh, of 8 tons, is scrolled out of both views.
+  const arrakis = path.join(PROJECT_ROOT, "samples", "23305_arrakis.png");
+  if (fs.existsSync(arrakis)) {
+    const cover = (y) => `context.fillStyle = "#1b1f22"; context.fillRect(31, ${y}, 790, ${1351 - y});`;
+    const shots = [
+      { name: "top.png", file: arrakis, edit: cover(1070) },
+      { name: "bottom.png", file: arrakis, edit: `context.drawImage(canvas, 31, 650, 790, 700, 31, 510, 790, 700); ${cover(1210)}` },
+    ];
+    for (const order of [shots, [...shots].reverse()]) {
+      const state = await scanInPage(evalJs, order);
+      assertEqual("Scrolled Shipments", [state.total, sumOf(state.cards, (card) => card.rows)], [6, 9]);
+      if (state.warnings.length !== 1 || !/Arrakis: 8 tons may be missing/.test(state.warnings[0])) {
+        throw new Error("Expected one warning about missing tons: " + JSON.stringify(state.warnings));
+      }
+    }
+  }
+  console.log("MERGE OPTION CHECK OK");
+}
+
 async function run() {
   try {
+    const dedupeFailures = checkDedupe();
+    if (dedupeFailures.length) throw new Error("Dedupe cases failed:\n" + dedupeFailures.join("\n"));
     const target = await waitForPageTarget();
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((res, rej) => {
@@ -382,7 +597,7 @@ async function run() {
         title: c.querySelector(".planet-title")?.textContent,
         meta: c.querySelector(".planet-meta")?.textContent,
         rows: Array.from(c.querySelectorAll("tbody tr")).map(tr =>
-          Array.from(tr.querySelectorAll("td")).map(td => td.textContent.trim())
+          Array.from(tr.querySelectorAll("td:not(.also-in)")).map(td => td.textContent.trim())
         )
       }))
     `);
@@ -399,6 +614,7 @@ async function run() {
     if (!finalStatus.startsWith("Done")) {
       throw new Error(`Expected Done status, got: "${finalStatus}"`);
     }
+    await checkMergedSamples(evalJs);
     await evalJs(`
       (() => {
         const format = document.getElementById("style");
@@ -1049,12 +1265,12 @@ async function run() {
       (async () => {
         const cache = await caches.open("precache-test");
         const urls = performance.getEntriesByType("resource").map((e) => e.name)
-          .filter((u) => u.startsWith(location.origin) && /scanner\\.js|qs_icons/.test(u));
+          .filter((u) => u.startsWith(location.origin) && /(scanner|dedupe)\\.js|qs_icons/.test(u));
         const sw = await (await fetch("./sw.js")).text();
         await new Function("self", "caches", sw + "; return cacheShell();")(
           { addEventListener() {} }, { open: async () => cache });
-        const missing = sw.includes(document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0])
-          ? [] : ["sw.js scanner version"];
+        const missing = document.querySelector('script[type="module"]').textContent.match(/(scanner|dedupe)\\.js\\?v=\\d+/g)
+          .filter((src) => !sw.includes(src)).map((src) => "sw.js entry for " + src);
         for (const url of urls) if (!(await cache.match(url))) missing.push(url);
         await caches.delete("precache-test");
         return urls.length >= 15 ? missing : ["only saw " + urls.join(", ")];
@@ -1120,6 +1336,7 @@ async function run() {
     }
 
     await checkHeadersAndUncertainty(evalJs);
+    await checkMergeOption(evalJs, send);
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();
