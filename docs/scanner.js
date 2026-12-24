@@ -1309,11 +1309,11 @@ function inferHighLevelFromHexRing(ctx, imgW, imgH, pill, layout) {
   if (small < 25) return 0;
   const [top, lowerRight, bottom, lowerLeft] = [rims[0], rims[3], rims[4], rims[5]].map((rim) => rim / small);
   const isGiant = (rim) => rim >= 1.4;
-  const isSmall = (rim) => rim <= 1.2;
   if (isGiant(top) && isGiant(lowerRight) && isGiant(lowerLeft) && bottom < Math.min(top, lowerRight, lowerLeft) * 0.9) return 11;
-  if (!isGiant(bottom) || !isSmall(lowerRight) || !isSmall(lowerLeft)) return 0;
+  // A giant bottom orb lights up the small ones next to it, so compare those with it.
+  if (!isGiant(bottom) || bottom < Math.max(lowerRight, lowerLeft) * 1.1) return 0;
   if (isGiant(top)) return 10;
-  return isSmall(top) ? 9 : 0;
+  return top <= 1.2 ? 9 : 0;
 }
 
 /** Shipment rows draw the same hexagon up and to the left of their pill, covering its left end. */
@@ -1393,16 +1393,21 @@ async function readStorageCardLevelFromPill(srcCanvas, ctx, pill, pills, worker)
   }
   cctx.putImageData(img, pad, pad);
 
-  await worker.setParameters({
-    tessedit_pageseg_mode: "7",
-    tessedit_char_whitelist: "0123456789",
-  });
-  const res = await worker.recognize(crop);
+  // Line mode sometimes finds no text around a single digit. Word mode then does.
+  let txt = "";
+  for (const mode of ["7", "8"]) {
+    await worker.setParameters({
+      tessedit_pageseg_mode: mode,
+      tessedit_char_whitelist: "0123456789",
+    });
+    const res = await worker.recognize(crop);
+    txt = (res?.data?.text || "").replace(/\D+/g, "");
+    if (txt) break;
+  }
   await worker.setParameters({
     tessedit_pageseg_mode: "3",
     tessedit_char_whitelist: "",
   });
-  const txt = (res?.data?.text || "").replace(/\D+/g, "");
   if (!txt) return 0;
   const lvl = parseInt(txt, 10);
   if (lvl === 1) {
@@ -1534,7 +1539,14 @@ async function parseStorageStation(srcCanvas, ctx, templates, worker, includeDeb
     const boostPct = await readStorageCardBoostFromPill(srcCanvas, pill, worker);
 
     // 4. Infer the level from the orb ring if only the square is hidden
-    const ringLevel = visible >= layout.ringBottom ? inferHighLevelFromHexRing(ctx, imgW, imgH, pill, layout) : 0;
+    // The outline of a small pill sometimes counts as part of it. All cards of a section have the same size,
+    // so if the ring does not fit the pill's own width, try the narrowest one.
+    const narrowest = Math.min(...pills.map((other) => other.w).filter((w) => w >= pill.w * 0.88));
+    let ringLevel = 0;
+    for (const w of [pill.w, narrowest]) {
+      if (ringLevel || (visible * pill.w) / w < layout.ringBottom) continue;
+      ringLevel = inferHighLevelFromHexRing(ctx, imgW, imgH, { ...pill, w }, layout);
+    }
     // A lone "1" next to a ring with giant orbs is a "10" or "11" that lost a digit.
     const level = squareLevel === 1 && ringLevel >= 10 ? ringLevel : squareLevel || ringLevel;
     // Small map markers can resemble a pill and even have a nearby glow.

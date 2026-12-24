@@ -244,6 +244,29 @@ async function checkHeadersAndUncertainty(evalJs) {
     }
   }
 
+  // Levels 9 and 10 with the squares covered come from the rings, and a cut ring gives no level.
+  const phoneStorage = sample("23309_storage_station.png");
+  for (const [y, scale, levels] of [[776, 1, [10, 9, 9, 10]], [776, 0.75, [10, 9, 9, 10]], [776, 1.5, [10, 9, 9, 10]],
+    [790, 1, [10, 9, 9, 10]], [740, 1, [0, 0, 0, 0]], [740, 1.5, [0, 0, 0, 0]]]) {
+    const result = await scanImage(evalJs, phoneStorage, {
+      edit: `context.fillStyle = "#c6b0ff"; context.fillRect(0, ${y}, canvas.width, canvas.height);`, scale,
+    });
+    const label = `Storage row covered from ${y} (x${scale})`;
+    expect(label, cards(result, "type", "level"), ["Shield", "Drone", "Combat", "Combat"].map((type, i) => [type, levels[i]]));
+    expect(`${label}, uncertain fields`, uncertain(result), Array(4).fill("level"));
+  }
+
+  // Levels of whole rows at other screen sizes.
+  for (const scale of [0.75, 0.9, 1.25, 1.5]) {
+    const result = await scanImage(evalJs, phoneStorage, { scale });
+    expect(`Storage levels at x${scale}`, cards(result, "level"), [[10], [9], [9], [10]]);
+    expect(`Uncertain storage fields at x${scale}`, uncertain(result), ["", "", "", ""]);
+  }
+  for (const scale of [0.85, 0.9, 1.25]) {
+    const result = await scanImage(evalJs, fixture("desktop-storage.png"), { scale });
+    expect(`Desktop storage levels at x${scale}`, cards(result, "level"), Array(8).fill([11]));
+  }
+
   // Timer cards cut above the bottom of their ring.
   const timedCut = await scanImage(evalJs, fixture("timed-artifact-cards.png"), { crop: [0, 0, 421, 125] });
   expect("Timer cards cut through their hexagons", cards(timedCut, "type", "level"), [["Drone", 0], ["Shield", 0], ["Shield", 0]]);
