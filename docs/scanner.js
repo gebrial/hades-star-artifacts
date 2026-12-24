@@ -1599,8 +1599,28 @@ function formatWantedLimits({ minLevel = 0, maxLevel = 0, minBoost = 0 }) {
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-function wantedNames({ types = [], boosts = [] }) {
-  return [...types, ...boosts.map((b) => `${b.polarity} ${b.tech}`)];
+const SERVER_TECH_EMOJIS = new Map(Object.entries({
+  "Trade Burst": "1TradeBurst",
+  Crunch: "2Crunch",
+  "Hydro Rocket": "2HydroRocket",
+  Laser: "3Laser",
+  "Rocket Launcher": "3RocketLauncher",
+  "Omega Shield": "4OmegaShield",
+  "Mirror Shield": "4MirrorShield",
+  Fortify: "5Fortify",
+  "Delta Rocket": "5DeltaRocket",
+  "Decoy Drone": "6DecoyDrone",
+  "Rocket Drone": "6RocketDrone",
+  "Cerberus Drone": "6CerbDrone",
+}));
+
+function techEmoji(tech, enabled) {
+  const name = enabled && SERVER_TECH_EMOJIS.get(tech);
+  return name ? ` :${name}:` : "";
+}
+
+function wantedNames({ types = [], boosts = [] }, serverTechEmojis = false) {
+  return [...types, ...boosts.map((b) => `${b.polarity} ${b.tech}${techEmoji(b.tech, serverTechEmojis)}`)];
 }
 
 // One-line summary of the picks for the page; empty when nothing is picked.
@@ -1609,7 +1629,7 @@ export function describeLookingFor(lookingFor) {
   return names.length ? names.join(", ") + formatWantedLimits(lookingFor) : "";
 }
 
-function formatWtbLines(lookingFor, style) {
+function formatWtbLines(lookingFor, style, serverTechEmojis) {
   const { types = [], boosts = [] } = lookingFor;
   if (!types.length && !boosts.length) return [];
   const limits = formatWantedLimits(lookingFor);
@@ -1617,31 +1637,31 @@ function formatWtbLines(lookingFor, style) {
     return [
       `**WTB**${limits}`,
       ...types.map((t) => `• ${TYPE_EMOJI[t]} **${t}**`),
-      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} **${b.tech}**`),
+      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} **${b.tech}**${techEmoji(b.tech, serverTechEmojis)}`),
     ];
   }
-  const names = wantedNames(lookingFor);
+  const names = wantedNames(lookingFor, serverTechEmojis);
   if (style === "compact") return [`**[WTB]**${limits} ${names.join(", ")}`];
   return [`**WTB**${limits}`, ...names.map((name) => `• ${name}`)];
 }
 
-function formatCompactItem(item) {
+function formatCompactItem(item, serverTechEmojis) {
   const details = [];
   if (item.boost_pct > 0) details.push(formatBoost(item));
   if (item.qs_polarity) {
-    const tech = item.qs_tech ? `: ${item.qs_tech}` : "";
+    const tech = item.qs_tech ? `: ${item.qs_tech}${techEmoji(item.qs_tech, serverTechEmojis)}` : "";
     details.push(`${item.qs_polarity} QS${tech}`);
   }
   const d = details.length ? ` (${details.join(", ")})` : "";
   return `${item.qty}x ${item.type}${d}`;
 }
 
-function formatScannableLine(item) {
+function formatScannableLine(item, serverTechEmojis) {
   const emoji = TYPE_EMOJI[item.type] || "▫️";
   const boost = item.boost_pct > 0 ? ` \`${formatBoost(item)}\`` : "";
   let qs = "";
   if (item.qs_polarity) {
-    const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
+    const tech = item.qs_tech ? ` **${item.qs_tech}**${techEmoji(item.qs_tech, serverTechEmojis)}` : "";
     qs = ` — ${POLARITY_EMOJI[item.qs_polarity]} ${item.qs_polarity}${tech}`;
   }
   return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
@@ -1653,10 +1673,10 @@ const TOOL_CREDIT_LINE = "-# Scanned with [HS Artifact Scanner](<https://www.geb
 // plus the wanted minLevel, maxLevel and minBoost.
 export function formatDiscordMessage(
   aggregated,
-  { style = "scannable", lookingFor = {}, ign = "", note = "", includeCredit = false } = {}
+  { style = "scannable", lookingFor = {}, ign = "", note = "", includeCredit = false, serverTechEmojis = false } = {}
 ) {
   const total = aggregated.reduce((acc, it) => acc + it.qty, 0);
-  const wtbLines = formatWtbLines(lookingFor, style);
+  const wtbLines = formatWtbLines(lookingFor, style, serverTechEmojis && style !== "table");
   if (total === 0 && !wtbLines.length) return "No artifacts detected.";
 
   const ignClean = ign.trim();
@@ -1710,7 +1730,7 @@ export function formatDiscordMessage(
     for (const lvl of levels) {
       const items = byLevel.get(lvl);
       const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
-      lines.push(`• **${label}:** ${items.map(formatCompactItem).join(", ")}`);
+      lines.push(`• **${label}:** ${items.map((item) => formatCompactItem(item, serverTechEmojis)).join(", ")}`);
     }
     lines.push(...wtbLines);
     if (noteClean) lines.push(noteClean);
@@ -1726,7 +1746,7 @@ export function formatDiscordMessage(
     const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
     if (idx > 0) lines.push("");
     lines.push(`**${label}**`);
-    for (const it of items) lines.push(formatScannableLine(it));
+    for (const it of items) lines.push(formatScannableLine(it, serverTechEmojis));
   }
   if (wtbLines.length || noteClean || includeCredit) lines.push("");
   lines.push(...wtbLines);
