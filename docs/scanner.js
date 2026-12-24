@@ -1614,13 +1614,14 @@ const SERVER_TECH_EMOJIS = new Map(Object.entries({
   "Cerberus Drone": "6CerbDrone",
 }));
 
-function techEmoji(tech, enabled) {
+function formatTech(tech, enabled, bold = false) {
   const name = enabled && SERVER_TECH_EMOJIS.get(tech);
-  return name ? ` :${name}:` : "";
+  if (name) return `:${name}:`;
+  return bold ? `**${tech}**` : tech;
 }
 
 function wantedNames({ types = [], boosts = [] }, serverTechEmojis = false) {
-  return [...types, ...boosts.map((b) => `${b.polarity} ${b.tech}${techEmoji(b.tech, serverTechEmojis)}`)];
+  return [...types, ...boosts.map((b) => `${b.polarity} ${formatTech(b.tech, serverTechEmojis)}`)];
 }
 
 // One-line summary of the picks for the page; empty when nothing is picked.
@@ -1637,7 +1638,7 @@ function formatWtbLines(lookingFor, style, serverTechEmojis) {
     return [
       `**WTB**${limits}`,
       ...types.map((t) => `• ${TYPE_EMOJI[t]} **${t}**`),
-      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} **${b.tech}**${techEmoji(b.tech, serverTechEmojis)}`),
+      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} ${formatTech(b.tech, serverTechEmojis, true)}`),
     ];
   }
   const names = wantedNames(lookingFor, serverTechEmojis);
@@ -1649,7 +1650,7 @@ function formatCompactItem(item, serverTechEmojis) {
   const details = [];
   if (item.boost_pct > 0) details.push(formatBoost(item));
   if (item.qs_polarity) {
-    const tech = item.qs_tech ? `: ${item.qs_tech}${techEmoji(item.qs_tech, serverTechEmojis)}` : "";
+    const tech = item.qs_tech ? `: ${formatTech(item.qs_tech, serverTechEmojis)}` : "";
     details.push(`${item.qs_polarity} QS${tech}`);
   }
   const d = details.length ? ` (${details.join(", ")})` : "";
@@ -1661,7 +1662,7 @@ function formatScannableLine(item, serverTechEmojis) {
   const boost = item.boost_pct > 0 ? ` \`${formatBoost(item)}\`` : "";
   let qs = "";
   if (item.qs_polarity) {
-    const tech = item.qs_tech ? ` **${item.qs_tech}**${techEmoji(item.qs_tech, serverTechEmojis)}` : "";
+    const tech = item.qs_tech ? ` ${formatTech(item.qs_tech, serverTechEmojis, true)}` : "";
     qs = ` — ${POLARITY_EMOJI[item.qs_polarity]} ${item.qs_polarity}${tech}`;
   }
   return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
