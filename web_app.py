@@ -258,6 +258,17 @@ async def api_scan(
             "total": sum(total_counts.values()),
             "discord_message": message,
             "aggregated": aggregated,
+            "grouped_artifacts": [
+                {
+                    "type": art.artifact_type,
+                    "level": art.level,
+                    "boost": hs_arts.format_boost(art.boost_pct, lowest),
+                    "qs_polarity": art.qs_polarity,
+                    "qs_tech": art.qs_tech,
+                    "qty": qty,
+                }
+                for art, lowest, qty in hs_arts.group_artifact_boosts(total_counts)
+            ],
             "files": file_reports,
         }
     )

@@ -974,29 +974,60 @@ async function run() {
         check("nothing unrecognised", unrecognised, []);
         const post = (list, style, lookingFor, includeCredit) =>
           formatDiscordMessage(list, { style, lookingFor, includeCredit }).split("\\n");
+        const nearby = [
+          art("Weapon", null, null, 11, 99),
+          { ...art("Weapon", null, null, 11, 100), qty: 2 },
+          { ...art("Weapon", null, null, 11, 120), qty: 3 },
+        ];
+        for (const style of ["scannable", "compact", "table"]) {
+          const lines = post(nearby, style);
+          const rangeLine = lines.find((line) => line.includes("+100%\u2013+120%")) || "";
+          check(style + " grouped boost count", /5[x\u00d7]/.test(rangeLine), true);
+          check(style + " boost outside range", lines.some((line) => line.includes("+99%")), true);
+        }
+        for (const style of ["scannable", "compact"]) {
+          const sfa = formatDiscordMessage([decoy], { style, lookingFor: picks, serverTechEmojis: true });
+          check(style + " SFA offer", sfa.includes(":6DecoyDrone:") && !sfa.includes("Decoy Drone"), true);
+          check(style + " SFA wants", sfa.includes(":3Laser:") && sfa.includes(":2Crunch:"), true);
+          check(style + " SFA polarity", !/Dark|Light/.test(sfa), true);
+        }
+        const sfaScannable = formatDiscordMessage([decoy, shield], {
+          lookingFor: picks, serverTechEmojis: true,
+        });
+        check("SFA scannable rows", sfaScannable.split("\\n").filter((line) => line.startsWith("•")), [
+          "• 🔵 1× \`+358%\`",
+          "• 🟠 :6DecoyDrone: ⬛ 1× \`+360%\`",
+          "• 🔴",
+          "• 🔴 :3Laser: ⬛",
+          "• 🟣 :2Crunch: ⬜",
+        ]);
+        const sfaUnknown = formatDiscordMessage([art("Drone", "Dark", "Unknown")], {
+          serverTechEmojis: true,
+        });
+        check("SFA unmapped tech fallback", sfaUnknown.includes("🟠 **Unknown** ⬛ 1×"), true);
         const credit = "-# Scanned with [HS Artifact Scanner](<https://www.gebrial.ca/hades-star-artifacts/>)";
         const scannableWts = [
           "### WTS Artifacts (2)",
           "**Lvl 11**",
-          "• 1× 🟠 **Drone** \`+360%\` — ⬛ Dark **Decoy Drone**",
           "• 1× 🔵 **Shield** \`+358%\`",
+          "• 1× 🟠 **Drone** \`+360%\` — ⬛ **Decoy Drone**",
         ];
         const scannableWtb = [
           "**WTB** (Lvl 10-11, +300% or more)",
           "• 🔴 **Weapon**",
-          "• 🔴 ⬛ Dark **Laser**",
-          "• 🟣 ⬜ Light **Crunch**",
+          "• 🔴 ⬛ **Laser**",
+          "• 🟣 ⬜ **Crunch**",
         ];
         check("scannable", post(offered, "scannable", picks), [...scannableWts, "", ...scannableWtb]);
         check("scannable credit", post(offered, "scannable", picks, true), [...scannableWts, "", ...scannableWtb, credit]);
         check("scannable all held", post([], "scannable", picks), scannableWtb);
         check("scannable no picks", post(offered, "scannable", pick([], [], { minLevel: 10, minBoost: 300 })), scannableWts);
         check("light marker", post([art("Miner", "Light", "Crunch")], "scannable")[2],
-          "• 1× 🟣 **Miner** \`+358%\` — ⬜ Light **Crunch**");
+          "• 1× 🟣 **Miner** \`+358%\` — ⬜ **Crunch**");
         const compactWtb = "**[WTB]** (Lvl 10-11, +300% or more) Weapon, Dark Laser, Light Crunch";
         check("compact", post(offered, "compact", picks, true), [
           "**[WTS] Artifacts (2 total)**",
-          "• **Lvl 11:** 1x Drone (+360%, Dark QS: Decoy Drone), 1x Shield (+358%)",
+          "• **Lvl 11:** 1x Shield (+358%), 1x Drone (+360%, Dark QS: Decoy Drone)",
           compactWtb,
           credit,
         ]);
@@ -1140,7 +1171,7 @@ async function run() {
     });
     const pickedPost = (await pickerState()).post;
     if (!pickedPost.startsWith("### WTS Artifacts (5)\n") || pickedPost.includes("× 🔵") || !pickedPost.endsWith(
-      "\n\n**WTB** (Lvl 10+, +300% or more)\n• 🔵 **Shield**\n• 🟠 ⬛ Dark **Decoy Drone**")) {
+      "\n\n**WTB** (Lvl 10+, +300% or more)\n• 🔵 **Shield**\n• 🟠 ⬛ **Decoy Drone**")) {
       throw new Error("Wrong post after picking:\n" + pickedPost);
     }
     await setField("wantMaxLevel", 9, "change");
@@ -1175,7 +1206,7 @@ async function run() {
     await clickPick("Shield");
     await expectPicker("everything held back", {
       count: "0",
-      post: "**WTB** (Lvl 9, +300% or more)\n• 🔵 **Shield**\n• 🟠 ⬛ Dark **Decoy Drone**",
+      post: "**WTB** (Lvl 9, +300% or more)\n• 🔵 **Shield**\n• 🟠 ⬛ **Decoy Drone**",
     });
 
     await openPicker();

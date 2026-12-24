@@ -1969,19 +1969,40 @@ export function aggregateArtifacts(fileResults) {
       map.get(key).qty += 1;
     }
   }
-  const items = Array.from(map.values());
-  items.sort((a, b) => {
-    if (a.level !== b.level) return b.level - a.level;
-    const qa = a.qs_polarity ? 0 : 1;
-    const qb = b.qs_polarity ? 0 : 1;
-    if (qa !== qb) return qa - qb;
-    if (a.boost_pct !== b.boost_pct) return b.boost_pct - a.boost_pct;
-    const ta = TYPE_ORDER[a.type] ?? 99;
-    const tb = TYPE_ORDER[b.type] ?? 99;
-    if (ta !== tb) return ta - tb;
-    return `${a.qs_polarity || ""}:${a.qs_tech || ""}`.localeCompare(`${b.qs_polarity || ""}:${b.qs_tech || ""}`);
-  });
-  return items;
+  return Array.from(map.values()).sort(compareArtifacts);
+}
+
+function compareArtifacts(a, b) {
+  return b.level - a.level
+    || (TYPE_ORDER[a.type] ?? 99) - (TYPE_ORDER[b.type] ?? 99)
+    || a.type.localeCompare(b.type)
+    || Number(Boolean(b.qs_polarity)) - Number(Boolean(a.qs_polarity))
+    || (a.qs_polarity || "").localeCompare(b.qs_polarity || "")
+    || (a.qs_tech || "").localeCompare(b.qs_tech || "")
+    || b.boost_pct - a.boost_pct;
+}
+
+function groupBoosts(items) {
+  const groups = [];
+  for (const item of [...items].sort(compareArtifacts)) {
+    const group = groups.at(-1);
+    if (group && group.level === item.level && group.type === item.type
+        && (group.qs_polarity || "") === (item.qs_polarity || "")
+        && (group.qs_tech || "") === (item.qs_tech || "")
+        && group.boost_pct * 5 <= item.boost_pct * 6) {
+      group.minBoost = item.boost_pct;
+      group.qty += item.qty;
+    } else {
+      groups.push({ ...item, minBoost: item.boost_pct });
+    }
+  }
+  return groups;
+}
+
+function formatBoost(item) {
+  if (item.boost_pct <= 0) return "";
+  if (item.minBoost === item.boost_pct) return `+${item.boost_pct}%`;
+  return `+${item.minBoost}%–+${item.boost_pct}%`;
 }
 
 export const TYPE_EMOJI = {
@@ -2088,8 +2109,29 @@ function formatWantedLimits({ minLevel = 0, maxLevel = 0, minBoost = 0 }) {
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-function wantedNames({ types = [], boosts = [] }) {
-  return [...types, ...boosts.map((b) => `${b.polarity} ${b.tech}`)];
+const SERVER_TECH_EMOJIS = new Map(Object.entries({
+  "Trade Burst": "1TradeBurst",
+  Crunch: "2Crunch",
+  "Hydro Rocket": "2HydroRocket",
+  Laser: "3Laser",
+  "Rocket Launcher": "3RocketLauncher",
+  "Omega Shield": "4OmegaShield",
+  "Mirror Shield": "4MirrorShield",
+  Fortify: "5Fortify",
+  "Delta Rocket": "5DeltaRocket",
+  "Decoy Drone": "6DecoyDrone",
+  "Rocket Drone": "6RocketDrone",
+  "Cerberus Drone": "6CerbDrone",
+}));
+
+function formatTech(tech, enabled, bold = false) {
+  const name = enabled && SERVER_TECH_EMOJIS.get(tech);
+  if (name) return `:${name}:`;
+  return bold ? `**${tech}**` : tech;
+}
+
+function wantedNames({ types = [], boosts = [] }, serverTechEmojis = false) {
+  return [...types, ...boosts.map((b) => `${serverTechEmojis ? POLARITY_EMOJI[b.polarity] : b.polarity} ${formatTech(b.tech, serverTechEmojis)}`)];
 }
 
 // One-line summary of the picks for the page; empty when nothing is picked.
@@ -2098,40 +2140,58 @@ export function describeLookingFor(lookingFor) {
   return names.length ? names.join(", ") + formatWantedLimits(lookingFor) : "";
 }
 
-function formatWtbLines(lookingFor, style) {
+function formatServerArtifact(type, tech, polarity) {
+  return [TYPE_EMOJI[type] || `**${type}**`,
+    tech && formatTech(tech, true, true),
+    POLARITY_EMOJI[polarity],
+  ].filter(Boolean).join(" ");
+}
+
+function formatWtbLines(lookingFor, style, serverTechEmojis) {
   const { types = [], boosts = [] } = lookingFor;
   if (!types.length && !boosts.length) return [];
   const limits = formatWantedLimits(lookingFor);
   if (style === "scannable") {
+    if (serverTechEmojis) {
+      return [
+        `**WTB**${limits}`,
+        ...types.map((type) => `• ${formatServerArtifact(type)}`),
+        ...boosts.map((b) => `• ${formatServerArtifact(b.type, b.tech, b.polarity)}`),
+      ];
+    }
     return [
       `**WTB**${limits}`,
       ...types.map((t) => `• ${TYPE_EMOJI[t]} **${t}**`),
-      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} **${b.tech}**`),
+      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${formatTech(b.tech, false, true)}`),
     ];
   }
-  const names = wantedNames(lookingFor);
+  const names = wantedNames(lookingFor, serverTechEmojis);
   if (style === "compact") return [`**[WTB]**${limits} ${names.join(", ")}`];
   return [`**WTB**${limits}`, ...names.map((name) => `• ${name}`)];
 }
 
-function formatCompactItem(item) {
+function formatCompactItem(item, serverTechEmojis) {
   const details = [];
-  if (item.boost_pct > 0) details.push(`+${item.boost_pct}%`);
+  if (item.boost_pct > 0) details.push(formatBoost(item));
   if (item.qs_polarity) {
-    const tech = item.qs_tech ? `: ${item.qs_tech}` : "";
-    details.push(`${item.qs_polarity} QS${tech}`);
+    const tech = item.qs_tech ? `: ${formatTech(item.qs_tech, serverTechEmojis)}` : "";
+    const polarity = serverTechEmojis ? POLARITY_EMOJI[item.qs_polarity] : item.qs_polarity;
+    details.push(`${polarity} QS${tech}`);
   }
   const d = details.length ? ` (${details.join(", ")})` : "";
   return `${item.qty}x ${item.type}${d}`;
 }
 
-function formatScannableLine(item) {
+function formatScannableLine(item, serverTechEmojis) {
   const emoji = TYPE_EMOJI[item.type] || "▫️";
-  const boost = item.boost_pct > 0 ? ` \`+${item.boost_pct}%\`` : "";
+  const boost = item.boost_pct > 0 ? ` \`${formatBoost(item)}\`` : "";
+  if (serverTechEmojis) {
+    return `• ${formatServerArtifact(item.type, item.qs_tech, item.qs_polarity)} ${item.qty}×${boost}`;
+  }
   let qs = "";
   if (item.qs_polarity) {
-    const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
-    qs = ` — ${POLARITY_EMOJI[item.qs_polarity]} ${item.qs_polarity}${tech}`;
+    const tech = item.qs_tech ? ` ${formatTech(item.qs_tech, false, true)}` : "";
+    qs = ` — ${POLARITY_EMOJI[item.qs_polarity]}${tech}`;
   }
   return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
 }
@@ -2142,10 +2202,10 @@ const TOOL_CREDIT_LINE = "-# Scanned with [HS Artifact Scanner](<https://www.geb
 // plus the wanted minLevel, maxLevel and minBoost.
 export function formatDiscordMessage(
   aggregated,
-  { style = "scannable", lookingFor = {}, ign = "", note = "", includeCredit = false } = {}
+  { style = "scannable", lookingFor = {}, ign = "", note = "", includeCredit = false, serverTechEmojis = false } = {}
 ) {
   const total = aggregated.reduce((acc, it) => acc + it.qty, 0);
-  const wtbLines = formatWtbLines(lookingFor, style);
+  const wtbLines = formatWtbLines(lookingFor, style, serverTechEmojis && style !== "table");
   if (total === 0 && !wtbLines.length) return "No artifacts detected.";
 
   const ignClean = ign.trim();
@@ -2158,12 +2218,13 @@ export function formatDiscordMessage(
     return lines.join("\n");
   }
 
+  const grouped = groupBoosts(aggregated);
   if (style === "table") {
-    const rows = aggregated.map((it) => [
+    const rows = grouped.map((it) => [
       it.level > 0 ? String(it.level) : "-",
       `${it.qty}x`,
       it.type,
-      it.boost_pct > 0 ? `+${it.boost_pct}%` : "-",
+      formatBoost(it) || "-",
       it.qs_polarity ? `${it.qs_polarity}: ${it.qs_tech || "Unknown"}` : "-",
     ]);
     const headers = ["Lvl", "Qty", "Type", "Boost", "QS Tech"];
@@ -2186,7 +2247,7 @@ export function formatDiscordMessage(
   }
 
   const byLevel = new Map();
-  for (const it of aggregated) {
+  for (const it of grouped) {
     if (!byLevel.has(it.level)) byLevel.set(it.level, []);
     byLevel.get(it.level).push(it);
   }
@@ -2198,7 +2259,7 @@ export function formatDiscordMessage(
     for (const lvl of levels) {
       const items = byLevel.get(lvl);
       const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
-      lines.push(`• **${label}:** ${items.map(formatCompactItem).join(", ")}`);
+      lines.push(`• **${label}:** ${items.map((item) => formatCompactItem(item, serverTechEmojis)).join(", ")}`);
     }
     lines.push(...wtbLines);
     if (noteClean) lines.push(noteClean);
@@ -2214,7 +2275,7 @@ export function formatDiscordMessage(
     const label = lvl > 0 ? `Lvl ${lvl}` : "Other";
     if (idx > 0) lines.push("");
     lines.push(`**${label}**`);
-    for (const it of items) lines.push(formatScannableLine(it));
+    for (const it of items) lines.push(formatScannableLine(it, serverTechEmojis));
   }
   if (wtbLines.length || noteClean || includeCredit) lines.push("");
   lines.push(...wtbLines);

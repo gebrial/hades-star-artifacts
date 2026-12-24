@@ -334,7 +334,7 @@
     const styleEl = document.getElementById("style");
 
     let queuedFiles = [];
-    let lastAggregated = null;
+    let lastGroupedArtifacts = null;
 
     function addFiles(fileList) {
       for (const f of fileList) {
@@ -412,7 +412,7 @@
 
     clearBtn.addEventListener("click", () => {
       queuedFiles = [];
-      lastAggregated = null;
+      lastGroupedArtifacts = null;
       renderThumbs();
       resultSection.classList.add("hidden");
     });
@@ -423,7 +423,7 @@
 
     function formatItem(item) {
       const details = [];
-      if (item.boost_pct > 0) details.push(`+${item.boost_pct}%`);
+      if (item.boost) details.push(item.boost);
       if (item.qs_polarity) {
         const tech = item.qs_tech ? `: ${item.qs_tech}` : "";
         details.push(`${item.qs_polarity} QS${tech}`);
@@ -434,19 +434,19 @@
 
     function formatScannableLine(item) {
       const emoji = TYPE_EMOJI[item.type] || "▫️";
-      const boost = item.boost_pct > 0 ? ` \`+${item.boost_pct}%\`` : "";
+      const boost = item.boost ? ` \`${item.boost}\`` : "";
       let qs = "";
       if (item.qs_polarity) {
         const moon = item.qs_polarity === "Light" ? "🌕" : "🌑";
         const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
-        qs = ` — ${moon} ${item.qs_polarity}${tech}`;
+        qs = ` — ${moon}${tech}`;
       }
       return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
     }
 
     function reformatDiscordMessage() {
-      if (!lastAggregated) return;
-      const total = lastAggregated.reduce((acc, it) => acc + it.qty, 0);
+      if (!lastGroupedArtifacts) return;
+      const total = lastGroupedArtifacts.reduce((acc, it) => acc + it.qty, 0);
       if (total === 0) {
         discordOutput.value = "No artifacts detected.";
         return;
@@ -454,11 +454,11 @@
       const style = styleEl.value;
 
       if (style === "table") {
-        const rows = lastAggregated.map((it) => [
+        const rows = lastGroupedArtifacts.map((it) => [
           it.level > 0 ? String(it.level) : "-",
           `${it.qty}x`,
           it.type,
-          it.boost_pct > 0 ? `+${it.boost_pct}%` : "-",
+          it.boost || "-",
           it.qs_polarity ? `${it.qs_polarity}: ${it.qs_tech || "Unknown"}` : "-",
         ]);
         const headers = ["Lvl", "Qty", "Type", "Boost", "QS Tech"];
@@ -474,7 +474,7 @@
       }
 
       const byLevel = new Map();
-      for (const it of lastAggregated) {
+      for (const it of lastGroupedArtifacts) {
         if (!byLevel.has(it.level)) byLevel.set(it.level, []);
         byLevel.get(it.level).push(it);
       }
@@ -518,7 +518,7 @@
           throw new Error(err || `HTTP ${resp.status}`);
         }
         const data = await resp.json();
-        lastAggregated = data.aggregated;
+        lastGroupedArtifacts = data.grouped_artifacts;
         totalCountEl.textContent = data.total;
         discordOutput.value = data.discord_message;
         renderPlanets(data.files);

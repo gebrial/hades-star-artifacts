@@ -395,6 +395,13 @@
               <option value="compact">Compact (1 line per level)</option>
             </select>
           </label>
+          <label class="field">
+            Tech emojis
+            <select id="techEmojis">
+              <option value="standard">Standard</option>
+              <option value="server">Spacefleet Alliance (SFA)</option>
+            </select>
+          </label>
           <label class="checkbox-label" title="Adds a tiny Discord subtext link at the bottom of the copied trade post">
             <input id="includeCredit" type="checkbox" />
             Include tool link
@@ -443,7 +450,7 @@
       MAX_ARTIFACT_LEVEL,
       TYPE_EMOJI,
       POLARITY_EMOJI,
-    } from "./scanner.js?v=27";
+    } from "./scanner.js?v=30";
     import { dedupeScanResults } from "./dedupe.js?v=2";
 
     const dropzone = document.getElementById("dropzone");
@@ -464,6 +471,7 @@
     const mergeOverlapsEl = document.getElementById("mergeOverlaps");
 
     const styleEl = document.getElementById("style");
+    const techEmojisEl = document.getElementById("techEmojis");
     const includeCreditEl = document.getElementById("includeCredit");
     const pickGroups = document.getElementById("pickGroups");
     const pickError = document.getElementById("pickError");
@@ -556,6 +564,7 @@
     loadSharedScreenshots();
 
     try {
+      if (localStorage.getItem("hs_tech_emojis") === "server") techEmojisEl.value = "server";
       const savedCredit = localStorage.getItem("hs_include_credit");
       if (savedCredit === "1") includeCreditEl.checked = true;
     } catch {}
@@ -819,11 +828,23 @@
       discordOutput.value = formatDiscordMessage(offered, {
         style: styleEl.value,
         lookingFor: picks,
+        serverTechEmojis: techEmojisEl.value === "server",
         includeCredit: includeCreditEl.checked,
       });
     }
 
-    styleEl.addEventListener("change", reformat);
+    const updateFormat = () => {
+      techEmojisEl.disabled = styleEl.value === "table";
+      reformat();
+    };
+    styleEl.addEventListener("change", updateFormat);
+    updateFormat();
+    techEmojisEl.addEventListener("change", () => {
+      try {
+        localStorage.setItem("hs_tech_emojis", techEmojisEl.value);
+      } catch {}
+      reformat();
+    });
     includeCreditEl.addEventListener("change", () => {
       try {
         localStorage.setItem("hs_include_credit", includeCreditEl.checked ? "1" : "0");

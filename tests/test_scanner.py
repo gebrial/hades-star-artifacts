@@ -103,10 +103,26 @@ class TestDarkNebulaScanner(unittest.TestCase):
             ign="Arrakis",
         )
         self.assertIn("**[WTS] Artifacts (7 total)** — IGN: `Arrakis`", msg)
-        self.assertIn("• **Lvl 11:** 2x Drone (+360%, Dark QS: Decoy Drone), 1x Weapon (+258%)", msg)
+        self.assertIn("• **Lvl 11:** 1x Weapon (+258%), 2x Drone (+360%, Dark QS: Decoy Drone)", msg)
         self.assertIn("• **Lvl 10:** 1x Combat (+358%, Light QS: Delta Rocket)", msg)
         self.assertIn("• **Lvl 9:** 3x Miner (+258%)", msg)
         self.assertIn("**[WTB]** Lvl 11 Weapon", msg)
+
+    def test_format_discord_groups_nearby_boosts(self) -> None:
+        counts = Counter({
+            hs_arts.ArtifactKey("Weapon", 11, 99, None, None): 1,
+            hs_arts.ArtifactKey("Weapon", 11, 100, None, None): 2,
+            hs_arts.ArtifactKey("Weapon", 11, 120, None, None): 3,
+            hs_arts.ArtifactKey("Weapon", 11, 110, "Light", "Laser"): 1,
+        })
+        for style in ("compact", "scannable", "table"):
+            with self.subTest(style=style):
+                msg = hs_arts.format_discord_message(counts, style=style)
+                self.assertIn("+100%–+120%", msg)
+                self.assertRegex(msg, r"5[x\u00d7].*\+100%\u2013\+120%")
+                self.assertIn("+99%", msg)
+                self.assertIn("+110%", msg)
+                self.assertEqual(msg.count("Weapon"), 3)
 
     def test_research_station_all_eight_qs_badges(self) -> None:
         rs_path = SAMPLES_DIR / "23306_research_station.png"
