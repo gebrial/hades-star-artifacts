@@ -299,7 +299,39 @@ function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
     }
   }
 
-  // 2. Check Dark QS badge (black rounded square darker than panel)
+  // 2. Check dimmed Light QS badge. Shipments that cannot be selected are drawn faded, which turns the
+  // white square into a flat neutral grey (about 140). Requiring a mostly solid square rejects other greys.
+  let gCount = 0, gx0 = sw, gy0 = sh, gx1 = -1, gy1 = -1;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = (y * sw + x) * 4;
+      const g = gray[y * sw + x];
+      const spread = val[y * sw + x] - Math.min(imgData[p], imgData[p + 1], imgData[p + 2]);
+      if (g >= 125 && g <= 155 && spread <= 14) {
+        gCount++;
+        if (x < gx0) gx0 = x;
+        if (x > gx1) gx1 = x;
+        if (y < gy0) gy0 = y;
+        if (y > gy1) gy1 = y;
+      }
+    }
+  }
+  if (gCount >= sw * sh * 0.12) {
+    const bw = gx1 - gx0 + 1;
+    const bh = gy1 - gy0 + 1;
+    if (bw >= 14 && bh >= 14 && bw / bh >= 0.65 && bw / bh <= 1.55 && gCount >= bw * bh * 0.55) {
+      const { sub } = extractSub(gray, gx0, gy0, gx1 + 1, gy1 + 1);
+      return {
+        bbox: [x0 + gx0, y0 + gy0, x0 + gx1 + 1, y0 + gy1 + 1],
+        polarity: "Light",
+        gray: sub,
+        w: bw,
+        h: bh,
+      };
+    }
+  }
+
+  // 3. Check Dark QS badge (black rounded square darker than panel)
   let dCount = 0, dx0 = sw, dy0 = sh, dx1 = -1, dy1 = -1;
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
@@ -469,6 +501,7 @@ function extractOcrBoxes(ocrResult, scale = 1) {
       h: Math.max(1, y1 - y0),
       text,
       score: (line.confidence || 0) / 100,
+      words: (line.words || []).filter((w) => w.bbox).map((w) => ({ text: w.text || "", ...scaledBounds(w.bbox) })),
     });
   }
   // Also include individual words that match boost % (in case Tesseract merged a row into one line)
@@ -517,6 +550,26 @@ function capitalize(s) {
   return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s;
 }
 
+// OCR can join the radio button or parts of the hexagon to a row's text line, which stretches its box.
+// Crops are placed from these boxes, so shrink the box to the fewest words that match the pattern.
+function tightenToMatch(box, pattern) {
+  for (let count = 1; count <= box.words.length; count++) {
+    for (let start = 0; start + count <= box.words.length; start++) {
+      const run = box.words.slice(start, start + count);
+      if (!pattern.test(run.map((w) => w.text).join(" "))) continue;
+      const x0 = Math.min(...run.map((w) => w.x0));
+      const y0 = Math.min(...run.map((w) => w.y0));
+      const x1 = Math.max(...run.map((w) => w.x1));
+      const y1 = Math.max(...run.map((w) => w.y1));
+      return {
+        ...box, x0, y0, x1, y1,
+        cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0),
+      };
+    }
+  }
+  return box;
+}
+
 function findShipmentAnchors(boxes, includeSplit = false) {
   const lines = boxes.filter((box) => !box.isWord);
   const anchors = [];
@@ -536,7 +589,7 @@ function findShipmentAnchors(boxes, includeSplit = false) {
         splitRowStep = (label.y0 - box.y0) * 5.3;
       }
     }
-    if (match) anchors.push({ box, type: capitalize(match[1]), splitRowStep });
+    if (match) anchors.push({ box: tightenToMatch(box, ARTIFACT_TYPE_RE), type: capitalize(match[1]), splitRowStep });
   }
   return anchors.sort((a, b) => a.box.y0 - b.box.y0);
 }
@@ -661,9 +714,10 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
 async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
   // Crop the full 'LEVEL N' line right under '<TYPE> ARTIFACT'
   const x0 = Math.max(0, Math.round(anchor.x0 - 4));
-  const y0 = Math.max(0, Math.round(anchor.y0 + rowStep * 0.15));
+  const y0 = Math.max(0, Math.round(anchor.y0 + rowStep * 0.13));
   const x1 = Math.min(srcCanvas.width, Math.round(anchor.x0 + rowStep * 0.85));
-  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y0 + rowStep * 0.37));
+  // Stop above the '<N> tons' line: even its top edge makes the single-line OCR return nothing.
+  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y0 + rowStep * 0.32));
   const cw = x1 - x0;
   const ch = y1 - y0;
   if (cw < 10 || ch < 6) return 0;
@@ -1190,7 +1244,10 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     diffs.sort((a, b) => a - b);
     rowStep = diffs[Math.floor(diffs.length / 2)];
   } else {
-    rowStep = anchors[0].splitRowStep || anchors[0].box.h * 5.2;
+    // Rows are 1.29x as far apart as the word ARTIFACT is wide. OCR box heights vary too much to measure by.
+    const { box, splitRowStep } = anchors[0];
+    const word = box.words.find((w) => /^ARTIFACT$/i.test(w.text));
+    rowStep = splitRowStep || (word ? (word.x1 - word.x0) * 1.29 : box.h * 5.2);
   }
 
   const detections = [];
@@ -1227,14 +1284,15 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     }
     // Multi-factor level verification: cross-check OCR level against '<N> tons' weight (unique for 10/12 levels)
     let tons = 0;
-    const tonsCands = boxes.filter(
-      (b) =>
-        !b.isWord &&
-        b.y0 >= anchor.y0 &&
-        b.cy <= rowBot &&
-        Math.abs(b.x0 - anchor.x0) <= rowStep * 0.6 &&
-        TONS_RE.test(b.text)
-    );
+    const tonsCands = boxes
+      .filter((b) => !b.isWord && TONS_RE.test(b.text))
+      .map((b) => tightenToMatch(b, TONS_RE))
+      .filter(
+        (b) =>
+          b.y0 >= anchor.y0 &&
+          b.cy <= rowBot &&
+          Math.abs(b.x0 - anchor.x0) <= rowStep * 0.6
+      );
     if (tonsCands.length) {
       const tm = TONS_RE.exec(tonsCands[0].text);
       if (tm) tons = parseInt(tm[1], 10);

@@ -417,6 +417,46 @@ async function run() {
       }
     }
 
+    // Shipments that cannot be selected are drawn faded, including their Light QS badges. A freshly started
+    // OCR engine also joins parts of the hexagon to the row's text here, which used to misplace the boost
+    // crop, so each scan imports its own copy of the scanner to get a new engine.
+    const fadedQsRows = [["Combat", "Dark", "Fortify"], ["Combat", "Light", "Fortify"], ["Drone", "Light", "Cerberus Drone"]];
+    const fadedLightRows = [["Shield", "Light", "Mirror Shield"], ["Drone", "Light", "Decoy Drone"]];
+    // The last cases paint over the other rows, because a lone shipment has no row spacing to measure.
+    for (const [name, scale, expected, hidden] of [
+      ["shipments-dimmed-qs.png", 1, fadedQsRows],
+      ["shipments-dimmed-qs.png", 1.5, fadedQsRows],
+      ["shipments-dimmed-light-qs.png", 1, fadedLightRows],
+      ["shipments-dimmed-light-qs.png", 1.28, fadedLightRows],
+      ["shipments-dimmed-qs.png", 1, fadedQsRows.slice(2), [8, 60, 565, 204]],
+      ["shipments-dimmed-qs.png", 1.5, fadedQsRows.slice(2), [8, 60, 565, 204]],
+      ["shipments-dimmed-light-qs.png", 1, fadedLightRows.slice(0, 1), [40, 223, 560, 110]],
+    ]) {
+      const png = fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", name)).toString("base64");
+      const rows = await evalJs(`
+        (async () => {
+          const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?fresh=${name}-${scale}-${expected.length}");
+          const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(bitmap.width * ${scale});
+          canvas.height = Math.round(bitmap.height * ${scale});
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const hidden = ${JSON.stringify(hidden || null)};
+          if (hidden) {
+            canvas.getContext("2d").fillStyle = "#12191f";
+            canvas.getContext("2d").fillRect(...hidden.map((v) => v * ${scale}));
+          }
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+          const file = new File([blob], "faded.png", { type: "image/png" });
+          const { artifacts } = await scanScreenshotFile(file, await loadQsTemplates(), { includeDebug: false });
+          return artifacts.map((a) => [a.type, a.qs_polarity, a.qs_tech, a.level, a.boost_pct]);
+        })()
+      `);
+      if (JSON.stringify(rows) !== JSON.stringify(expected.map((row) => [...row, 11, 358]))) {
+        throw new Error(`${name} scan failed at ${scale}x: ${JSON.stringify(rows)}`);
+      }
+    }
+
     // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon
     // over the first Artifact Container card. The second card stays an orange Drone.
     const [containerPng, transportPng] = ["artifact-container.png", "stacked-shipments.png"].map((name) =>
