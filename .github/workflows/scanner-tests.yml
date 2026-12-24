@@ -1,11 +1,16 @@
 name: Scanner tests
 
-# No concurrency group: every push to main gets its own full run.
+# The tests have no concurrency group: every push to main gets its own full run.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_anyway:
+        description: Emergency only - publish main even if the tests fail
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,3 +25,48 @@ jobs:
         with:
           node-version: 24
       - run: node tests/run_scanner_tests.mjs
+
+  publish:
+    needs: scanner-tests
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      (needs.scanner-tests.result == 'success' || inputs.publish_anyway)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+      queue: max # By default a newly queued older run would cancel the newest pending publish.
+    steps:
+      - uses: actions/checkout@v7
+      # Runs can finish out of order, so an older commit must not replace a newer one.
+      - id: latest
+        run: |
+          tip=$(git ls-remote origin refs/heads/main | cut -f1)
+          test -n "$tip"
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not published: main has moved on to $tip."
+          fi
+      - if: steps.latest.outputs.current == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          # A name per attempt, because a re-run fails if it finds two artifacts with the same name.
+          name: github-pages-${{ github.run_attempt }}
+          path: docs
+      # deploy-pages can miss an artifact that was only just uploaded (actions/deploy-pages#451).
+      - if: steps.latest.outputs.current == 'true'
+        run: sleep 60
+      - id: deploy
+        if: steps.latest.outputs.current == 'true'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

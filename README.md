@@ -20,7 +20,7 @@ Lightweight tool that reads **Shipments** and **Artifact Storage Station** scree
 The `docs/` folder is a **100% static, browser-only** version (no server required; images never leave your device):
 - Uses **Tesseract.js (WebAssembly)** for OCR and pure HTML5 `<canvas>` math for QS badge polarity & 60-icon silhouette matching.
 - Supports multi-file upload from your phone gallery, drag-and-drop, and `Ctrl+V` clipboard paste on PC/Steam.
-- To publish on GitHub Pages: **Repository Settings → Pages → Source: Deploy from a branch → `main` / `/docs`**.
+- To publish on GitHub Pages: **Repository Settings → Pages → Source: GitHub Actions**. Each push to `main` is published once the scanner tests pass.
   - *Note:* GitHub Free only allows GitHub Pages on **public** repos (private repos require GitHub Pro, or you can deploy the `docs/` folder to Cloudflare Pages / Netlify for free).
 
 ## Web UI — Local Python Server (`web_app.py`)
@@ -89,4 +89,4 @@ git config core.hooksPath .githooks
 
 The hook tests the commits you are pushing, not your uncommitted changes, and stops the push if a test fails. In an emergency, skip it with `git push --no-verify`. Older branches that don't have the `.githooks` folder yet are pushed without a check.
 
-GitHub also runs the tests on every push to `main` and on pull requests.
+GitHub also runs the tests on every push to `main` and on pull requests. The site updates only when they pass on the latest `main`; otherwise the current version stays up. In an emergency, go to **Actions → Scanner tests → Run workflow**, keep the branch on `main`, and tick the option to publish anyway.
