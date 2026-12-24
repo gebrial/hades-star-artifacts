@@ -1057,7 +1057,7 @@ def format_scannable_line(art: ArtifactKey, qty: int, lowest: int | None = None)
     if art.qs_polarity:
         moon = "🌕" if art.qs_polarity == "Light" else "🌑"
         tech = f" **{art.qs_tech}**" if art.qs_tech else ""
-        qs = f" — {moon} {art.qs_polarity}{tech}"
+        qs = f" — {moon}{tech}"
     return f"• {qty}× {emoji} **{art.artifact_type}**{boost}{qs}"
 
 

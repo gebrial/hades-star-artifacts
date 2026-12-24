@@ -439,7 +439,7 @@
       if (item.qs_polarity) {
         const moon = item.qs_polarity === "Light" ? "🌕" : "🌑";
         const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
-        qs = ` — ${moon} ${item.qs_polarity}${tech}`;
+        qs = ` — ${moon}${tech}`;
       }
       return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
     }

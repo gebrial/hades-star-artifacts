@@ -1621,7 +1621,7 @@ function formatTech(tech, enabled, bold = false) {
 }
 
 function wantedNames({ types = [], boosts = [] }, serverTechEmojis = false) {
-  return [...types, ...boosts.map((b) => `${b.polarity} ${formatTech(b.tech, serverTechEmojis)}`)];
+  return [...types, ...boosts.map((b) => `${serverTechEmojis ? POLARITY_EMOJI[b.polarity] : b.polarity} ${formatTech(b.tech, serverTechEmojis)}`)];
 }
 
 // One-line summary of the picks for the page; empty when nothing is picked.
@@ -1638,7 +1638,7 @@ function formatWtbLines(lookingFor, style, serverTechEmojis) {
     return [
       `**WTB**${limits}`,
       ...types.map((t) => `• ${TYPE_EMOJI[t]} **${t}**`),
-      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${b.polarity} ${formatTech(b.tech, serverTechEmojis, true)}`),
+      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${formatTech(b.tech, serverTechEmojis, true)}`),
     ];
   }
   const names = wantedNames(lookingFor, serverTechEmojis);
@@ -1651,7 +1651,8 @@ function formatCompactItem(item, serverTechEmojis) {
   if (item.boost_pct > 0) details.push(formatBoost(item));
   if (item.qs_polarity) {
     const tech = item.qs_tech ? `: ${formatTech(item.qs_tech, serverTechEmojis)}` : "";
-    details.push(`${item.qs_polarity} QS${tech}`);
+    const polarity = serverTechEmojis ? POLARITY_EMOJI[item.qs_polarity] : item.qs_polarity;
+    details.push(`${polarity} QS${tech}`);
   }
   const d = details.length ? ` (${details.join(", ")})` : "";
   return `${item.qty}x ${item.type}${d}`;
@@ -1663,7 +1664,7 @@ function formatScannableLine(item, serverTechEmojis) {
   let qs = "";
   if (item.qs_polarity) {
     const tech = item.qs_tech ? ` ${formatTech(item.qs_tech, serverTechEmojis, true)}` : "";
-    qs = ` — ${POLARITY_EMOJI[item.qs_polarity]} ${item.qs_polarity}${tech}`;
+    qs = ` — ${POLARITY_EMOJI[item.qs_polarity]}${tech}`;
   }
   return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
 }
