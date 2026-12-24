@@ -1008,8 +1008,41 @@ TYPE_EMOJI = {
 }
 
 
-def format_artifact_item(art: ArtifactKey, qty: int) -> str:
-    details = [f"+{art.boost_pct}%"] if art.boost_pct > 0 else []
+def group_artifact_boosts(counts: Counter[ArtifactKey]) -> list[tuple[ArtifactKey, int, int]]:
+    ordered = sorted(counts.items(), key=lambda entry: (
+        -entry[0].level,
+        TYPE_ORDER.get(entry[0].artifact_type, 99),
+        entry[0].artifact_type,
+        not entry[0].qs_polarity,
+        entry[0].qs_polarity or "",
+        entry[0].qs_tech or "",
+        -entry[0].boost_pct,
+    ))
+    groups: list[tuple[ArtifactKey, int, int]] = []
+    for art, qty in ordered:
+        if groups:
+            highest, _, group_qty = groups[-1]
+            if (highest.level == art.level
+                    and highest.artifact_type == art.artifact_type
+                    and (highest.qs_polarity or "") == (art.qs_polarity or "")
+                    and (highest.qs_tech or "") == (art.qs_tech or "")
+                    and highest.boost_pct * 5 <= art.boost_pct * 6):
+                groups[-1] = (highest, art.boost_pct, group_qty + qty)
+                continue
+        groups.append((art, art.boost_pct, qty))
+    return groups
+
+
+def format_boost(highest: int, lowest: int | None = None) -> str:
+    if highest <= 0:
+        return ""
+    if lowest is None or lowest == highest:
+        return f"+{highest}%"
+    return f"+{lowest}%–+{highest}%"
+
+
+def format_artifact_item(art: ArtifactKey, qty: int, lowest: int | None = None) -> str:
+    details = [format_boost(art.boost_pct, lowest)] if art.boost_pct > 0 else []
     if art.qs_polarity:
         tech_part = f": {art.qs_tech}" if art.qs_tech else ""
         details.append(f"{art.qs_polarity} QS{tech_part}")
@@ -1017,9 +1050,9 @@ def format_artifact_item(art: ArtifactKey, qty: int) -> str:
     return f"{qty}x {art.artifact_type}{detail_str}"
 
 
-def format_scannable_line(art: ArtifactKey, qty: int) -> str:
+def format_scannable_line(art: ArtifactKey, qty: int, lowest: int | None = None) -> str:
     emoji = TYPE_EMOJI.get(art.artifact_type, "▫️")
-    boost = f" `+{art.boost_pct}%`" if art.boost_pct > 0 else ""
+    boost = f" `{format_boost(art.boost_pct, lowest)}`" if art.boost_pct > 0 else ""
     qs = ""
     if art.qs_polarity:
         moon = "🌕" if art.qs_polarity == "Light" else "🌑"
@@ -1040,7 +1073,7 @@ def format_discord_message(
     if total == 0:
         return "No artifacts detected."
 
-    ordered = sorted(counts.items(), key=lambda kv: kv[0].sort_key())
+    ordered = group_artifact_boosts(counts)
 
     if style == "table":
         rows = [
@@ -1048,10 +1081,10 @@ def format_discord_message(
                 str(art.level) if art.level > 0 else "-",
                 f"{qty}x",
                 art.artifact_type,
-                f"+{art.boost_pct}%" if art.boost_pct > 0 else "-",
+                format_boost(art.boost_pct, lowest) or "-",
                 f"{art.qs_polarity}: {art.qs_tech or 'Unknown'}" if art.qs_polarity else "-",
             ]
-            for art, qty in ordered
+            for art, lowest, qty in ordered
         ]
         headers = ["Lvl", "Qty", "Type", "Boost", "QS Tech"]
         widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
@@ -1073,9 +1106,9 @@ def format_discord_message(
             lines.append(note)
         return "\n".join(lines)
 
-    by_level: dict[int, list[tuple[ArtifactKey, int]]] = defaultdict(list)
-    for art, qty in ordered:
-        by_level[art.level].append((art, qty))
+    by_level: dict[int, list[tuple[ArtifactKey, int, int]]] = defaultdict(list)
+    for art, lowest, qty in ordered:
+        by_level[art.level].append((art, lowest, qty))
 
     lines: list[str] = []
     if style == "compact":
@@ -1084,7 +1117,7 @@ def format_discord_message(
         for level in sorted(by_level.keys(), reverse=True):
             items = by_level[level]
             lvl_label = f"Lvl {level}" if level > 0 else "Other"
-            parts = [format_artifact_item(art, qty) for art, qty in items]
+            parts = [format_artifact_item(art, qty, lowest) for art, lowest, qty in items]
             lines.append(f"• **{lvl_label}:** {', '.join(parts)}")
         if want:
             lines.append(f"**[WTB]** {want}")
@@ -1100,8 +1133,8 @@ def format_discord_message(
         if idx > 0:
             lines.append("")
         lines.append(f"**{lvl_label}**")
-        for art, qty in items:
-            lines.append(format_scannable_line(art, qty))
+        for art, lowest, qty in items:
+            lines.append(format_scannable_line(art, qty, lowest))
 
     if want or note:
         lines.append("")

@@ -556,12 +556,23 @@ async function run() {
         check("nothing unrecognised", unrecognised, []);
         const post = (list, style, lookingFor, includeCredit) =>
           formatDiscordMessage(list, { style, lookingFor, includeCredit }).split("\\n");
+        const nearby = [
+          art("Weapon", null, null, 11, 99),
+          { ...art("Weapon", null, null, 11, 100), qty: 2 },
+          { ...art("Weapon", null, null, 11, 120), qty: 3 },
+        ];
+        for (const style of ["scannable", "compact", "table"]) {
+          const lines = post(nearby, style);
+          const rangeLine = lines.find((line) => line.includes("+100%\u2013+120%")) || "";
+          check(style + " grouped boost count", /5[x\u00d7]/.test(rangeLine), true);
+          check(style + " boost outside range", lines.some((line) => line.includes("+99%")), true);
+        }
         const credit = "-# Scanned with [HS Artifact Scanner](<https://www.gebrial.ca/hades-star-artifacts/>)";
         const scannableWts = [
           "### WTS Artifacts (2)",
           "**Lvl 11**",
-          "• 1× 🟠 **Drone** \`+360%\` — ⬛ Dark **Decoy Drone**",
           "• 1× 🔵 **Shield** \`+358%\`",
+          "• 1× 🟠 **Drone** \`+360%\` — ⬛ Dark **Decoy Drone**",
         ];
         const scannableWtb = [
           "**WTB** (Lvl 10-11, +300% or more)",
@@ -578,7 +589,7 @@ async function run() {
         const compactWtb = "**[WTB]** (Lvl 10-11, +300% or more) Weapon, Dark Laser, Light Crunch";
         check("compact", post(offered, "compact", picks, true), [
           "**[WTS] Artifacts (2 total)**",
-          "• **Lvl 11:** 1x Drone (+360%, Dark QS: Decoy Drone), 1x Shield (+358%)",
+          "• **Lvl 11:** 1x Shield (+358%), 1x Drone (+360%, Dark QS: Decoy Drone)",
           compactWtb,
           credit,
         ]);

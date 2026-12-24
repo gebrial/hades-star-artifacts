@@ -1459,19 +1459,40 @@ export function aggregateArtifacts(fileResults) {
       map.get(key).qty += 1;
     }
   }
-  const items = Array.from(map.values());
-  items.sort((a, b) => {
-    if (a.level !== b.level) return b.level - a.level;
-    const qa = a.qs_polarity ? 0 : 1;
-    const qb = b.qs_polarity ? 0 : 1;
-    if (qa !== qb) return qa - qb;
-    if (a.boost_pct !== b.boost_pct) return b.boost_pct - a.boost_pct;
-    const ta = TYPE_ORDER[a.type] ?? 99;
-    const tb = TYPE_ORDER[b.type] ?? 99;
-    if (ta !== tb) return ta - tb;
-    return `${a.qs_polarity || ""}:${a.qs_tech || ""}`.localeCompare(`${b.qs_polarity || ""}:${b.qs_tech || ""}`);
-  });
-  return items;
+  return Array.from(map.values()).sort(compareArtifacts);
+}
+
+function compareArtifacts(a, b) {
+  return b.level - a.level
+    || (TYPE_ORDER[a.type] ?? 99) - (TYPE_ORDER[b.type] ?? 99)
+    || a.type.localeCompare(b.type)
+    || Number(Boolean(b.qs_polarity)) - Number(Boolean(a.qs_polarity))
+    || (a.qs_polarity || "").localeCompare(b.qs_polarity || "")
+    || (a.qs_tech || "").localeCompare(b.qs_tech || "")
+    || b.boost_pct - a.boost_pct;
+}
+
+function groupBoosts(items) {
+  const groups = [];
+  for (const item of [...items].sort(compareArtifacts)) {
+    const group = groups.at(-1);
+    if (group && group.level === item.level && group.type === item.type
+        && (group.qs_polarity || "") === (item.qs_polarity || "")
+        && (group.qs_tech || "") === (item.qs_tech || "")
+        && group.boost_pct * 5 <= item.boost_pct * 6) {
+      group.minBoost = item.boost_pct;
+      group.qty += item.qty;
+    } else {
+      groups.push({ ...item, minBoost: item.boost_pct });
+    }
+  }
+  return groups;
+}
+
+function formatBoost(item) {
+  if (item.boost_pct <= 0) return "";
+  if (item.minBoost === item.boost_pct) return `+${item.boost_pct}%`;
+  return `+${item.minBoost}%–+${item.boost_pct}%`;
 }
 
 export const TYPE_EMOJI = {
@@ -1606,7 +1627,7 @@ function formatWtbLines(lookingFor, style) {
 
 function formatCompactItem(item) {
   const details = [];
-  if (item.boost_pct > 0) details.push(`+${item.boost_pct}%`);
+  if (item.boost_pct > 0) details.push(formatBoost(item));
   if (item.qs_polarity) {
     const tech = item.qs_tech ? `: ${item.qs_tech}` : "";
     details.push(`${item.qs_polarity} QS${tech}`);
@@ -1617,7 +1638,7 @@ function formatCompactItem(item) {
 
 function formatScannableLine(item) {
   const emoji = TYPE_EMOJI[item.type] || "▫️";
-  const boost = item.boost_pct > 0 ? ` \`+${item.boost_pct}%\`` : "";
+  const boost = item.boost_pct > 0 ? ` \`${formatBoost(item)}\`` : "";
   let qs = "";
   if (item.qs_polarity) {
     const tech = item.qs_tech ? ` **${item.qs_tech}**` : "";
@@ -1648,12 +1669,13 @@ export function formatDiscordMessage(
     return lines.join("\n");
   }
 
+  const grouped = groupBoosts(aggregated);
   if (style === "table") {
-    const rows = aggregated.map((it) => [
+    const rows = grouped.map((it) => [
       it.level > 0 ? String(it.level) : "-",
       `${it.qty}x`,
       it.type,
-      it.boost_pct > 0 ? `+${it.boost_pct}%` : "-",
+      formatBoost(it) || "-",
       it.qs_polarity ? `${it.qs_polarity}: ${it.qs_tech || "Unknown"}` : "-",
     ]);
     const headers = ["Lvl", "Qty", "Type", "Boost", "QS Tech"];
@@ -1676,7 +1698,7 @@ export function formatDiscordMessage(
   }
 
   const byLevel = new Map();
-  for (const it of aggregated) {
+  for (const it of grouped) {
     if (!byLevel.has(it.level)) byLevel.set(it.level, []);
     byLevel.get(it.level).push(it);
   }
