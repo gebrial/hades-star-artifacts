@@ -573,6 +573,20 @@ async function run() {
           check(style + " SFA wants", sfa.includes(":3Laser:") && sfa.includes(":2Crunch:"), true);
           check(style + " SFA polarity", !/Dark|Light/.test(sfa), true);
         }
+        const sfaScannable = formatDiscordMessage([decoy, shield], {
+          lookingFor: picks, serverTechEmojis: true,
+        });
+        check("SFA scannable rows", sfaScannable.split("\\n").filter((line) => line.startsWith("•")), [
+          "• 🔵 1× \`+358%\`",
+          "• 🟠 :6DecoyDrone: ⬛ 1× \`+360%\`",
+          "• 🔴",
+          "• 🔴 :3Laser: ⬛",
+          "• 🟣 :2Crunch: ⬜",
+        ]);
+        const sfaUnknown = formatDiscordMessage([art("Drone", "Dark", "Unknown")], {
+          serverTechEmojis: true,
+        });
+        check("SFA unmapped tech fallback", sfaUnknown.includes("🟠 **Unknown** ⬛ 1×"), true);
         const credit = "-# Scanned with [HS Artifact Scanner](<https://www.gebrial.ca/hades-star-artifacts/>)";
         const scannableWts = [
           "### WTS Artifacts (2)",

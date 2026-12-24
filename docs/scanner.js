@@ -1630,15 +1630,29 @@ export function describeLookingFor(lookingFor) {
   return names.length ? names.join(", ") + formatWantedLimits(lookingFor) : "";
 }
 
+function formatServerArtifact(type, tech, polarity) {
+  return [TYPE_EMOJI[type] || `**${type}**`,
+    tech && formatTech(tech, true, true),
+    POLARITY_EMOJI[polarity],
+  ].filter(Boolean).join(" ");
+}
+
 function formatWtbLines(lookingFor, style, serverTechEmojis) {
   const { types = [], boosts = [] } = lookingFor;
   if (!types.length && !boosts.length) return [];
   const limits = formatWantedLimits(lookingFor);
   if (style === "scannable") {
+    if (serverTechEmojis) {
+      return [
+        `**WTB**${limits}`,
+        ...types.map((type) => `• ${formatServerArtifact(type)}`),
+        ...boosts.map((b) => `• ${formatServerArtifact(b.type, b.tech, b.polarity)}`),
+      ];
+    }
     return [
       `**WTB**${limits}`,
       ...types.map((t) => `• ${TYPE_EMOJI[t]} **${t}**`),
-      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${formatTech(b.tech, serverTechEmojis, true)}`),
+      ...boosts.map((b) => `• ${TYPE_EMOJI[b.type]} ${POLARITY_EMOJI[b.polarity]} ${formatTech(b.tech, false, true)}`),
     ];
   }
   const names = wantedNames(lookingFor, serverTechEmojis);
@@ -1661,9 +1675,12 @@ function formatCompactItem(item, serverTechEmojis) {
 function formatScannableLine(item, serverTechEmojis) {
   const emoji = TYPE_EMOJI[item.type] || "▫️";
   const boost = item.boost_pct > 0 ? ` \`${formatBoost(item)}\`` : "";
+  if (serverTechEmojis) {
+    return `• ${formatServerArtifact(item.type, item.qs_tech, item.qs_polarity)} ${item.qty}×${boost}`;
+  }
   let qs = "";
   if (item.qs_polarity) {
-    const tech = item.qs_tech ? ` ${formatTech(item.qs_tech, serverTechEmojis, true)}` : "";
+    const tech = item.qs_tech ? ` ${formatTech(item.qs_tech, false, true)}` : "";
     qs = ` — ${POLARITY_EMOJI[item.qs_polarity]}${tech}`;
   }
   return `• ${item.qty}× ${emoji} **${item.type}**${boost}${qs}`;
