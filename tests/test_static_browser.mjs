@@ -422,8 +422,21 @@ async function run() {
     // crop, so each scan imports its own copy of the scanner to get a new engine.
     const fadedQsRows = [["Combat", "Dark", "Fortify"], ["Combat", "Light", "Fortify"], ["Drone", "Light", "Cerberus Drone"]];
     const fadedLightRows = [["Shield", "Light", "Mirror Shield"], ["Drone", "Light", "Decoy Drone"]];
-    // The last cases paint over the other rows, because a lone shipment has no row spacing to measure.
+    // Selectable rows have brighter digits. The boost crop used to clip the first one, so 358% read as 58%
+    // and 360% as 160%.
+    const selectedRows = [["Weapon", "Dark", "Laser"], ["Combat", "Dark", "Fortify"],
+      ["Combat", "Dark", "Delta Rocket"], ["Combat", "Light", "Fortify"]];
+    const selectedShieldRows = [["Shield", "Dark", "Mirror Shield", 360], ["Combat", "Dark", "Delta Rocket"],
+      ["Combat", "Light", "Fortify"], ["Shield", "Light", "Mirror Shield", 360], ["Miner", "Light", "Crunch"]];
+    // The cases with a fourth value paint over the other rows, which leaves less row spacing to measure.
     for (const [name, scale, expected, hidden] of [
+      ...[1, 1.5].flatMap((scale) => [
+        ["shipments-selected.png", scale, selectedRows],
+        ["shipments-selected-shield.png", scale, selectedShieldRows],
+      ]),
+      // The gap above the transport's own shipments must not be taken for the row spacing.
+      ["shipments-selected.png", 1, [0, 1, 3].map((i) => selectedRows[i]), [4, 264, 560, 110]],
+      ["shipments-selected.png", 1, [0, 3].map((i) => selectedRows[i]), [4, 164, 560, 210]],
       ["shipments-dimmed-qs.png", 1, fadedQsRows],
       ["shipments-dimmed-qs.png", 1.5, fadedQsRows],
       ["shipments-dimmed-light-qs.png", 1, fadedLightRows],
@@ -452,7 +465,7 @@ async function run() {
           return artifacts.map((a) => [a.type, a.qs_polarity, a.qs_tech, a.level, a.boost_pct]);
         })()
       `);
-      if (JSON.stringify(rows) !== JSON.stringify(expected.map((row) => [...row, 11, 358]))) {
+      if (JSON.stringify(rows) !== JSON.stringify(expected.map(([type, polarity, tech, boost = 358]) => [type, polarity, tech, 11, boost]))) {
         throw new Error(`${name} scan failed at ${scale}x: ${JSON.stringify(rows)}`);
       }
     }

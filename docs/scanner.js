@@ -606,7 +606,7 @@ function findGreenBoostPill(ctx, imgW, imgH, anchor, rowStep) {
 
   const data = ctx.getImageData(sx0, sy0, sw, sh).data;
   const xs = [];
-  const ys = [];
+  const allYs = [];
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
       const p = (y * sw + x) * 4;
@@ -617,15 +617,16 @@ function findGreenBoostPill(ctx, imgW, imgH, anchor, rowStep) {
       const gb = Math.abs(g - b);
       if (gr >= 22 && gr <= 58 && br >= 15 && br <= 48 && gb <= 18 && g >= 85 && g <= 155) {
         xs.push(x);
-        ys.push(y);
+        allYs.push(y);
       }
     }
   }
   if (xs.length < 150) return null;
-  xs.sort((a, b) => a - b);
-  ys.sort((a, b) => a - b);
-  const x0 = xs[Math.floor(xs.length * 0.02)];
-  const x1 = xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.98))];
+  const sortedXs = [...xs].sort((a, b) => a - b);
+  const x0 = sortedXs[Math.floor(xs.length * 0.02)];
+  const x1 = sortedXs[Math.min(xs.length - 1, Math.floor(xs.length * 0.98))];
+  // Shield hexagons have pill-coloured pixels too, so measure the height right of the hexagon.
+  const ys = allYs.filter((_, i) => xs[i] >= x1 - (x1 - x0) * 0.4).sort((a, b) => a - b);
   const y0 = ys[Math.floor(ys.length * 0.02)];
   const y1 = ys[Math.min(ys.length - 1, Math.floor(ys.length * 0.98))];
   const pw = x1 - x0 + 1;
@@ -662,7 +663,8 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i], g = d[i + 1], b = d[i + 2];
-      const isMintDigit = g > r + 20 && b > r + 8 && g >= 126 && g <= 202 && (b - g) <= 2 && (g - b) <= 28;
+      // Digits are pale mint on faded rows and bright mint on the rest. Cyan Shield rings have g close to b.
+      const isMintDigit = g > r + 20 && b > r + 8 && g >= 126 && (g - b) >= 6 && (g - b) <= 45;
       if (!isMintDigit) {
         d[i] = d[i + 1] = d[i + 2] = 255;
       } else {
@@ -672,7 +674,21 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
       }
       d[i + 3] = 255;
     }
+    // Cut at the emptiest column between the '+' and the first digit, so neither a stray '+' nor a
+    // clipped digit is read. The search starts at the digit side.
+    let cut = 0;
+    let leastInk = Infinity;
+    for (let x = Math.min(img.width - 1, Math.round((pill.x1 - pill.h * 1.45 - x0) * scale)); x >= 0; x--) {
+      let ink = 0;
+      for (let y = 0; y < img.height; y++) ink += 255 - d[(y * img.width + x) * 4];
+      if (ink < leastInk) {
+        leastInk = ink;
+        cut = x;
+      }
+    }
     cctx.putImageData(img, pad, pad);
+    cctx.fillStyle = "#ffffff";
+    cctx.fillRect(pad, pad, cut, img.height);
 
     await worker.setParameters({
       tessedit_pageseg_mode: psm,
@@ -682,19 +698,21 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
     return (res?.data?.text || "").replace(/\s+/g, "");
   }
 
-  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.14));
-  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.10));
-  const x0 = Math.max(0, Math.round(pill.x1 - pill.h * 1.54));
+  // The digits span about 28-74% of the pill's height. Hexagon rings can overlap the part above them.
+  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.22));
+  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.18));
+  const x0 = Math.max(0, Math.round(pill.x1 - pill.h * 1.72));
 
   // Pass 1: digits + '%' together (anchored by '%', prevents dropping the trailing digit)
   const x1Full = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.h * 0.18));
-  const fullTxt = await ocrSlice(x0, x1Full, y0, y1, "0123456789%", "7");
-  let m = /(\d{3,4})%/.exec(fullTxt);
+  const fullTxt = await ocrSlice(x0, x1Full, y0, y1, "+0123456789%", "7");
+  // The '+' stays in the crop only when there are two digits. Allow it, or OCR reads it as a 1.
+  let m = /(\d{3,4})%/.exec(fullTxt) || /^\+(\d{2})%/.exec(fullTxt);
 
   // Pass 2: digits-only slice (excluding '%') if '%' wasn't read cleanly
   if (!m) {
     const x1Digits = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.h * 0.62));
-    const digTxt = (await ocrSlice(x0, x1Digits, y0, y1, "0123456789", "7")).replace(/\D+/g, "");
+    const digTxt = (await ocrSlice(x0, x1Digits, y0, y1, "+0123456789", "7")).replace(/\D+/g, "");
     m = /(\d{2,4})/.exec(digTxt);
   }
 
@@ -1235,20 +1253,18 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     };
   }
 
-  let rowStep;
-  if (anchors.length >= 2) {
-    const diffs = [];
-    for (let i = 0; i < anchors.length - 1; i++) {
-      diffs.push(anchors[i + 1].box.y0 - anchors[i].box.y0);
-    }
-    diffs.sort((a, b) => a - b);
-    rowStep = diffs[Math.floor(diffs.length / 2)];
-  } else {
-    // Rows are 1.29x as far apart as the word ARTIFACT is wide. OCR box heights vary too much to measure by.
-    const { box, splitRowStep } = anchors[0];
+  // Rows are 1.29x as far apart as the word ARTIFACT is wide. OCR box heights vary too much to measure by.
+  const estimates = anchors.map(({ box, splitRowStep }) => {
     const word = box.words.find((w) => /^ARTIFACT$/i.test(w.text));
-    rowStep = splitRowStep || (word ? (word.x1 - word.x0) * 1.29 : box.h * 5.2);
-  }
+    return splitRowStep || (word ? (word.x1 - word.x0) * 1.29 : box.h * 5.2);
+  }).sort((a, b) => a - b);
+  let rowStep = estimates[Math.floor(estimates.length / 2)];
+  // Measure the real spacing, ignoring rows OCR missed and the gap above the transport's own shipments.
+  const diffs = anchors.slice(1)
+    .map(({ box }, i) => box.y0 - anchors[i].box.y0)
+    .filter((diff) => diff <= rowStep * 1.5)
+    .sort((a, b) => a - b);
+  if (diffs.length) rowStep = diffs[Math.floor(diffs.length / 2)];
 
   const detections = [];
 
