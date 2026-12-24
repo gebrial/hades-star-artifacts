@@ -134,6 +134,10 @@ const CASES = [
   ["the same view twice, not stretched to the total", [1, 2].map(() => planet("M9 C9 C9 M9 C9 M9", 88)), 6, [/40 tons may be missing/]],
   ["a repeat among scrolled views", [[0, 8], [0, 8], [5, 12]].map(([from, to]) => planet(slice(longList, from, to), tonsOf(longList))), 12, [], longList],
   ["three views of identical Miners, unsure", [1, 2, 3].map(() => planet(sixMiners, 120)), 6, [/more than one way/, /72 tons may be missing/]],
+  ["clear overlap, and other cargo makes up the sum", [planet("C9 T9 S9 D9 W9 M9", 128), planet("T9 S9 D9 W9 M9 S11", 128)], 7, [/40 tons may be missing/]],
+  ["clear overlap, and a chance match gives the total", [planet("D9 M9 C9 T9 S9 W9", 88), planet("C9 T9 S9 W9 T9 D9", 88)], 8,
+    [/more than one way/, /24 tons may be missing/]],
+  ["two rows overlap, or the views only touch", [planet("D9 M9 C9 T9", 64), planet("C9 T9 S9 W9", 64)], 8, [/more than one way/]],
   ["empty screenshot", [planet("", 40), planet("T11", 40)], 1, []],
 ];
 

@@ -109,10 +109,14 @@ function compareAt(list, other, offset, unit) {
   }
 
   const matched = pairs.length - conflicts;
-  const kinds = new Set(pairs.filter((pair) => pair[2]).map(([slot]) => kindOf(list.slots.get(slot).artifact)));
-  const isDistinctive = matched >= 3 && kinds.size >= 2;
+  const matchedKinds = pairs.filter((pair) => pair[2]).map(([slot]) => kindOf(list.slots.get(slot).artifact));
+  const isDistinctive = matched >= 3 && new Set(matchedKinds).size >= 2;
+  // How likely these rows would match if the two lists had nothing to do with each other.
+  const allKinds = [...list.slots.values(), ...other.slots.values()].map(({ artifact }) => kindOf(artifact));
+  const chance = matchedKinds.reduce((product, kind) =>
+    (product * allKinds.filter((k) => k === kind).length) / allKinds.length, 1);
   return {
-    offset, pairs, matched, missed, conflicts, conflictSize, size, sameFields, isDistinctive,
+    offset, pairs, matched, missed, conflicts, conflictSize, size, sameFields, isDistinctive, chance,
     // Every row of one list is in the other, in an order that is unlikely to repeat by chance.
     isRepeat: isDistinctive && conflicts * 3 <= matched && pairs.length === Math.min(list.slots.size, other.slots.size),
     added: [...other.slots].filter(([slot]) => !pairs.some((pair) => pair[1] === slot))
@@ -123,9 +127,10 @@ function compareAt(list, other, offset, unit) {
 /**
  * Choose how `other` lines up with `list`, two views of the same contents. In order of trust:
  * the very same view, an overlap that gives exactly the total, a view inside the other one, and then
- * the largest overlap.
- * With `trustsSum`, two views that add up to the total are taken as separate before the last step.
- * Nothing may exceed the total.
+ * the largest overlap. A much longer overlap beats one that gives the total, because rows may be
+ * unseen or the total may count other cargo.
+ * With `trustsSum`, two views that add up to the total are taken as separate before the last step,
+ * unless they clearly overlap. Nothing may exceed the total.
  */
 function alignLists(list, other, total, trustsSum) {
   const unit = total?.unit;
@@ -143,13 +148,16 @@ function alignLists(list, other, total, trustsSum) {
 
   const repeat = candidates.find((c) => c.isRepeat);
   if (repeat && !repeat.conflicts && list.slots.size === other.slots.size) return repeat;
+  const clear = clean.find((c) => c.isDistinctive);
+  const plausible = clean.filter((c) => c.chance <= 0.25);
   const exact = clean.filter((c) => total && c.size === limit);
   if (exact.length) {
-    const rivals = repeat ? [...exact, repeat] : exact;
-    return { ...exact[0], isAmbiguous: rivals.some((c) => c.added !== exact[0].added) };
+    const choice = clear && clear.matched >= exact[0].matched + 3 ? clear : exact[0];
+    const rivals = [...exact, ...plausible, ...(repeat ? [repeat] : [])];
+    return { ...choice, isAmbiguous: rivals.some((c) => c.added !== choice.added) };
   }
   if (repeat) return repeat;
-  if (trustsSum && total && apart.size === limit) return apart;
+  if (trustsSum && total && apart.size === limit && !clear) return { ...apart, isAmbiguous: plausible.length > 0 };
   const best = clean[0] || candidates[0];
   if (best) return { ...best, isUnsure: !best.isDistinctive || Boolean(best.conflicts) };
   return apart.size <= limit ? apart : null;

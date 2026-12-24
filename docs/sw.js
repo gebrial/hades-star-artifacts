@@ -8,7 +8,7 @@ const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./scanner.js?v=27",
-  "./dedupe.js?v=1",
+  "./dedupe.js?v=2",
   "./qs_icons/silhouettes.json?v=8",
   QS_MANIFEST,
   "./manifest.webmanifest",
