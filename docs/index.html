@@ -430,7 +430,7 @@
       MAX_ARTIFACT_LEVEL,
       TYPE_EMOJI,
       POLARITY_EMOJI,
-    } from "./scanner.js?v=33";
+    } from "./scanner.js?v=34";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -852,9 +852,6 @@
       const onProgress = (msg) => { statusEl.textContent = msg; };
       let stage = "ocr_load";
       try {
-        if (typeof Tesseract === "undefined") {
-          throw new Error("OCR engine did not load. An internet connection is required to load Tesseract.js.");
-        }
         await getOcrWorker(onProgress);
         stage = "icons";
         if (!qsTemplates.length) qsTemplates = await loadQsTemplates("qs_icons");

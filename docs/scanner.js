@@ -402,7 +402,10 @@ export function loadQsTemplates(basePath = "qs_icons") {
       });
     }
     return templates;
-  })();
+  })().catch((err) => {
+    qsTemplatesPromise = null; // let the next scan try again
+    throw err;
+  });
   return qsTemplatesPromise;
 }
 
@@ -436,25 +439,44 @@ function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, thres
 // 3. Tesseract.js Worker + Contrast-Boosted Preprocessing
 // ---------------------------------------------------------------------------
 
+// Runs the page's Tesseract.js script tag again, for when it failed to download with the page
+function reloadTesseractScript() {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = document.querySelector('script[src*="tesseract"]').src;
+    script.onload = resolve;
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("Tesseract.js failed to load from CDN."));
+    };
+    document.head.append(script);
+  });
+}
+
 export async function getOcrWorker(onProgress) {
   if (!ocrWorkerPromise) {
     ocrWorkerPromise = (async () => {
-      if (typeof Tesseract === "undefined") {
-        throw new Error("Tesseract.js failed to load from CDN.");
-      }
       if (onProgress) onProgress("Loading OCR engine (first visit downloads ~12 MB)...");
-      const worker = await Tesseract.createWorker("eng", 1, {
-        logger: (m) => {
-          if (onProgress && m.status && typeof m.progress === "number") {
-            const pct = Math.round(m.progress * 100);
-            if (m.status.includes("loading") || m.status.includes("initializing")) {
-              onProgress(`OCR: ${m.status} (${pct}%)`);
+      if (typeof Tesseract === "undefined") await reloadTesseractScript();
+      return new Promise((resolve, reject) => {
+        Tesseract.createWorker("eng", 1, {
+          logger: (m) => {
+            if (onProgress && m.status && typeof m.progress === "number") {
+              const pct = Math.round(m.progress * 100);
+              if (m.status.includes("loading") || m.status.includes("initializing")) {
+                onProgress(`OCR: ${m.status} (${pct}%)`);
+              }
             }
-          }
-        },
+          },
+          // If the language data fails to download, createWorker never settles and only this is called
+          errorHandler: reject,
+        }).then(resolve, reject);
       });
-      return worker;
-    })();
+    })().catch((err) => {
+      ocrWorkerPromise = null; // let the next scan try again
+      console.warn("OCR engine failed to load:", err);
+      throw new Error("The OCR engine did not load. Check your internet connection, then scan again.");
+    });
   }
   return ocrWorkerPromise;
 }

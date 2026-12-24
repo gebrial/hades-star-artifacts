@@ -911,18 +911,6 @@ async function run() {
       throw new Error("Copying with picks was tracked wrongly: " + JSON.stringify(copyEvent));
     }
 
-    // A failed scan says which step failed, without the error text
-    await evalJs(`
-      window.realTesseract = Tesseract;
-      window.Tesseract = undefined;
-      document.getElementById("scanBtn").click();
-    `);
-    await sleep(100);
-    await expectTracked("OCR load failure", [
-      ["scan_started", null],
-      ["scan_outcome", { result: "error", error_stage: "ocr_load", screenshot_count: 1 }],
-    ]);
-    await evalJs("window.Tesseract = realTesseract; undefined");
     await expectPicker("unrecognised QS", {
       count: "2",
       kept: "Keeping 1 artifact you are looking for out of this post. " +
@@ -978,6 +966,37 @@ async function run() {
     await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     await reload();
     await expectPicker("boost list recovery", { pressed: ["Shield", "Dark:DecoyDrone"] });
+
+    // A failed OCR download reports an error, and the next scan tries again without a page reload.
+    // This is a real failure: Tesseract is pointed at language data that does not exist.
+    await stubAnalytics();
+    const { root: ocrRoot } = await send("DOM.getDocument");
+    const { nodeId: ocrInput } = await send("DOM.querySelector", { nodeId: ocrRoot.nodeId, selector: "#fileInput" });
+    await send("DOM.setFileInputFiles", {
+      nodeId: ocrInput,
+      files: [path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png")],
+    });
+    await sleep(300);
+    await evalJs(`
+      const { createWorker } = Tesseract;
+      window.Tesseract = { createWorker: (langs, oem, options) => createWorker(langs, oem, {
+        ...options, langPath: location.origin + "/missing", cacheMethod: "none",
+      }) };
+      document.getElementById("scanBtn").click();
+    `);
+    const ocrError = await waitForScan().then(() => "", (err) => err.message);
+    if (!ocrError.includes("Scan failed: The OCR engine did not load.")) {
+      throw new Error("A failed OCR download was not reported: " + ocrError);
+    }
+    // Without the script at all, as when its own download failed, the retry fetches it again
+    await evalJs('window.Tesseract = undefined; document.getElementById("scanBtn").click()');
+    await waitForScan();
+    await expectTracked("OCR failure and retry", [
+      ["scan_started", null],
+      ["scan_outcome", { result: "error", error_stage: "ocr_load", screenshot_count: 1 }],
+      ["scan_started", null],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 0 }],
+    ]);
 
     // Everything the picker loads is precached for offline use. Run the worker's own precache step into
     // an empty cache, because its fetch handler has already cached whatever this page loaded.
