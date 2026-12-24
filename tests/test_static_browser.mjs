@@ -343,6 +343,11 @@ async function run() {
 
     const failures = [];
     const expectedTitles = {
+      "23303_gauss_1.png": "1f - Gauss I",
+      "23304_arrakis_1.png": "1a - Arrakis I",
+      "23305_arrakis.png": "1a - Arrakis",
+      "shipments-panel.png": "1a - Arrakis",
+      "desktop-shipments.png": "1a - Arrakis",
       "desktop-storage.png": "Artifact Storage Station",
       "desktop-storage-second-view.png": "Artifact Storage Station",
       "desktop-storage-third-view.png": "Artifact Storage Station",
@@ -523,6 +528,27 @@ async function run() {
       if (JSON.stringify(rows) !== JSON.stringify(expected.map(([type, polarity, tech, boost = 358]) => [type, polarity, tech, 11, boost]))) {
         throw new Error(`${name} scan failed at ${scale}x: ${JSON.stringify(rows)}`);
       }
+    }
+
+    // At these sizes the OCR box of the SHIPMENTS title reaches down into the planet name.
+    for (const [name, scale] of [
+      ["shipments-panel.png", 0.85], ["desktop-shipments.png", 0.95], ["desktop-shipments.png", 1.1],
+    ]) {
+      const png = fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", name)).toString("base64");
+      const planet = await evalJs(`
+        (async () => {
+          const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?planet");
+          const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(bitmap.width * ${scale});
+          canvas.height = Math.round(bitmap.height * ${scale});
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+          const file = new File([blob], "planet.png", { type: "image/png" });
+          return (await scanScreenshotFile(file, await loadQsTemplates(), { includeDebug: false })).planet;
+        })()
+      `);
+      if (planet !== "1a - Arrakis") throw new Error(`Wrong planet for ${name} at ${scale}x: ${planet}`);
     }
 
     // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon

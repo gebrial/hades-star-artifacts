@@ -548,20 +548,103 @@ function extractOcrBoxes(ocrResult, scale = 1) {
   return boxes;
 }
 
-function extractPlanetName(boxes) {
-  const ship = boxes.find((b) => !b.isWord && b.text.toUpperCase() === "SHIPMENTS");
-  if (!ship) return null;
-  const cands = boxes.filter(
-    (b) =>
-      !b.isWord &&
-      b.y0 >= ship.y1 - 5 &&
-      b.y0 <= ship.y1 + ship.h * 2.5 &&
-      !["SHIPMENT", "DESTINATION", "REWARD"].includes(b.text.toUpperCase()) &&
-      !/^\d+\/\d+$/.test(b.text)
-  );
-  if (!cands.length) return null;
-  cands.sort((a, b) => Math.abs(a.cx - ship.cx) - Math.abs(b.cx - ship.cx));
-  return cands[0].text;
+/** Normalize a planet name such as "1a - Arrakis I", or return null if the text does not have that shape. */
+function parsePlanetName(text) {
+  const match = /(?:^|\s)([0-9IlO|]{1,2})\s?([a-z])\s*[-–—]+\s*([\p{Lu}l|].*)$/u.exec(text.replace(/\s+/g, " ").trim());
+  if (!match) return null;
+  const sector = match[1].replace(/[Il|]/g, "1").replace(/O/g, "0");
+  // The trailing I, II or III can read as any mix of I, l, 1, | and !.
+  const name = match[3]
+    .replace(/^[l|]/, "I")
+    .replace(/ [Il1|!]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
+  // Digits here come from the tonnage below the name.
+  if (!/^\p{L}[\p{L}'’ -]*\p{L}$/u.test(name)) return null;
+  return `${sector}${match[2]} - ${name}`;
+}
+
+/** Enlarge a crop and stretch its own contrast to dark text on white. */
+function renderDimTextCrop(srcCanvas, x0, y0, x1, y1, scale) {
+  const pad = 20;
+  const w = Math.round((x1 - x0) * scale);
+  const h = Math.round((y1 - y0) * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w + pad * 2;
+  canvas.height = h + pad * 2;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(srcCanvas, x0, y0, x1 - x0, y1 - y0, pad, pad, w, h);
+  const img = ctx.getImageData(pad, pad, w, h);
+  const d = img.data;
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < gray.length; i++) {
+    gray[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  }
+  const sorted = gray.slice().sort();
+  const background = sorted[Math.floor(sorted.length * 0.5)];
+  const range = Math.max(18, sorted[Math.floor(sorted.length * 0.995)] - background);
+  for (let i = 0; i < gray.length; i++) {
+    // The pixel array clamps to 0-255.
+    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255 - ((gray[i] - background - range * 0.15) * 255) / (range * 0.75);
+  }
+  ctx.putImageData(img, pad, pad);
+  return canvas;
+}
+
+/** Find where the white letters of a title end. OCR boxes can reach well below them. */
+function findTitleBottom(ctx, { x0, y0, x1, y1 }) {
+  const left = Math.max(0, Math.round(x0));
+  const top = Math.max(0, Math.round(y0));
+  const w = Math.round(x1) - left;
+  const h = Math.round(y1) - top;
+  if (w < 1 || h < 1) return y1;
+  const data = ctx.getImageData(left, top, w, h).data;
+  for (let y = h - 1; y >= 0; y--) {
+    let white = 0;
+    // The planet name and the bar below the title are blue, so their red stays low.
+    for (let x = 0; x < w; x++) if (data[(y * w + x) * 4] > 200) white++;
+    if (white >= w * 0.08) return top + y + 1;
+  }
+  return y1;
+}
+
+/**
+ * Read the planet name under the SHIPMENTS title. Full-page OCR can skip that small dim line or join it
+ * to the bar and tonnage below it, so it is read again from its own enlarged crop.
+ */
+async function readPlanetName(srcCanvas, ctx, boxes, worker) {
+  const title = boxes
+    .flatMap((b) => (b.isWord ? [] : b.words))
+    .find((w) => w.text.toUpperCase().replace(/[^A-Z]/g, "") === "SHIPMENTS");
+  if (!title) return null;
+
+  // Everything in the header scales with the width of the title.
+  const unit = title.x1 - title.x0;
+  const cx = (title.x0 + title.x1) / 2;
+  const x0 = Math.max(0, Math.round(cx - unit * 1.15));
+  const x1 = Math.min(srcCanvas.width, Math.round(cx + unit * 1.15));
+  const titleBottom = findTitleBottom(ctx, title);
+  const y0 = Math.round(titleBottom + unit * 0.1);
+  const y1 = Math.min(srcCanvas.height, Math.round(titleBottom + unit * 0.27));
+  if (x1 - x0 >= 12 && y1 - y0 >= 5) {
+    await worker.setParameters({ tessedit_pageseg_mode: "7" });
+    try {
+      for (const targetUnit of [440, 320, 600]) {
+        const crop = renderDimTextCrop(srcCanvas, x0, y0, x1, y1, targetUnit / unit);
+        const name = parsePlanetName((await worker.recognize(crop))?.data?.text || "");
+        if (name) return name;
+      }
+    } finally {
+      await worker.setParameters({ tessedit_pageseg_mode: "3" });
+    }
+  }
+
+  for (const b of boxes) {
+    if (b.isWord || b.y0 < titleBottom - 5 || b.y0 > titleBottom + unit * 0.4) continue;
+    const name = parsePlanetName(b.text);
+    if (name) return name;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1262,7 +1345,7 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     }
   }
 
-  const planet = extractPlanetName(boxes);
+  const planet = await readPlanetName(srcCanvas, ctx, boxes, worker);
   if (!anchors.length) {
     return {
       filename: file.name,
