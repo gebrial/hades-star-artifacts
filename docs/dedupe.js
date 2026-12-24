@@ -316,6 +316,31 @@ function mergePlace(name, shots) {
   return { entries: [...list.slots.values()], warnings };
 }
 
+/** Do two screenshots show the same rows, or clearly overlap, whatever place they are of? */
+function looksRepeated(a, b) {
+  if (a.total && b.total && (a.total.used !== b.total.used || a.total.unit !== b.total.unit)) return false;
+  const [list, other] = [a, b].map((result) => createList({
+    result, index: 0, items: result.artifacts.map((artifact, i) => ({ artifact, i })).filter(({ artifact }) => !artifact.carried),
+  }));
+  if (!list.slots.size || !other.slots.size || list.columns !== other.columns) return false;
+  const largest = Math.max(list.slots.size, other.slots.size);
+  return [...list.rows].flatMap((row) => [...other.rows].map((otherRow) => row - otherRow))
+    .map((offset) => compareAt(list, other, offset))
+    .some((c) => c.isRepeat || (!c.conflicts && c.matched > c.missed && (c.isDistinctive || c.matched === largest)));
+}
+
+/** Screenshots of an unknown place are never merged, so say which of them may count artifacts twice. */
+function warnOfUnreadRepeats(originals) {
+  const ordered = originals.map(({ result }) => result).sort((a, b) =>
+    Boolean(b.locationKey) - Boolean(a.locationKey) || String(a.filename).localeCompare(String(b.filename)));
+  return ordered.flatMap((result, i) => {
+    const match = result.locationKey ? null : ordered.slice(0, i).find((earlier) => looksRepeated(result, earlier));
+    if (!match) return [];
+    return [`${result.filename}: the name of the place could not be read, and this screenshot may repeat ${match.filename}. ` +
+      "Both were counted, so remove one if they show the same place."];
+  });
+}
+
 /**
  * Find artifacts shown in more than one screenshot.
  *
@@ -372,6 +397,8 @@ export function dedupeScanResults(results) {
       }
     }
   }
+
+  warnings.push(...warnOfUnreadRepeats(originals));
 
   // 3. A file repeat may point at an artifact that was itself merged. Point it at the one kept.
   const mergeOf = new Map(merges.map((merge) => [keyOf(merge), merge]));
