@@ -436,7 +436,7 @@ function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, thres
 // 3. Tesseract.js Worker + Contrast-Boosted Preprocessing
 // ---------------------------------------------------------------------------
 
-async function getOcrWorker(onProgress) {
+export async function getOcrWorker(onProgress) {
   if (!ocrWorkerPromise) {
     ocrWorkerPromise = (async () => {
       if (typeof Tesseract === "undefined") {

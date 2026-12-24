@@ -180,6 +180,30 @@ async function run() {
     }
     console.log("PWA + SHARE TARGET CHECK OK:", JSON.stringify(pwaCheck));
 
+    // Record analytics calls, and let copying succeed in headless Chrome. The real tracker loads late and must not replace this.
+    const stubAnalytics = () => evalJs(`
+      window.tracked = [];
+      Object.defineProperty(window, "umami", {
+        configurable: true, get: () => ({ track: (event, data) => { tracked.push([event, data ?? null]); } }), set() {},
+      });
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
+      undefined;
+    `);
+    const takeTracked = () => evalJs("tracked.splice(0)");
+    const expectTracked = async (label, expected) => {
+      const actual = await takeTracked();
+      for (const [, data] of actual) {
+        if (data && "duration_s" in data) {
+          if (!(data.duration_s > 0)) throw new Error(`Bad duration in ${label}: ${data.duration_s}`);
+          delete data.duration_s;
+        }
+      }
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        throw new Error(`Wrong analytics for ${label}: ${JSON.stringify(actual)}`);
+      }
+    };
+    await stubAnalytics();
+
     // Attach the Android and PC screenshots to #fileInput
     const { root } = await send("DOM.getDocument", { depth: -1 });
     const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#fileInput" });
@@ -239,6 +263,20 @@ async function run() {
         }
       })()
     `);
+    await expectTracked("first scan", [
+      ["scan_started", null],
+      ["scan_outcome", { result: "artifacts_found", screen: "mixed", screenshot_count: SAMPLES.length, unknown_qs: 0 }],
+    ]);
+    await evalJs(`
+      document.getElementById("reportBtn").click();
+      document.getElementById("reportBtn").click();
+      document.getElementById("copyBtn").click();
+    `);
+    await sleep(100);
+    await expectTracked("report and copy", [
+      ["misread_reported", { screen: "mixed" }],
+      ["discord_post_copied", { style: "table", tech_emojis: "not_used", tool_link: false, looking_for: false }],
+    ]);
     const transportRows = Array.from({ length: 2 }, () => ["Transport", "Lvl 11", "+358%", "\u2014"]);
     const desktopStorageRows = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
       .map((type) => [type, "Lvl 11", "+358%", "\u2014"]);
@@ -851,6 +889,7 @@ async function run() {
     await expectPicker("clear", { count: "3", kept: "", pressed: [], limits: ["0", "0", ""] });
     if ((await pickerState()).post.includes("WTB")) throw new Error("Clear left a WTB section in the post");
 
+    await stubAnalytics();
     // Without module icons to compare against, the Dark Decoy Drone badge scans as "Unknown"
     await evalJs(`
       (async () => {
@@ -860,7 +899,30 @@ async function run() {
       })()
     `);
     await waitForScan();
+    await expectTracked("unrecognised QS scan", [
+      ["scan_started", null],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 1 }],
+    ]);
     await clickPick("Light:CerbDrone");
+    await evalJs('document.getElementById("style").value = "scannable"; document.getElementById("copyBtn").click()');
+    await sleep(100);
+    const [copyEvent] = await takeTracked();
+    if (copyEvent?.[0] !== "discord_post_copied" || copyEvent[1].looking_for !== true) {
+      throw new Error("Copying with picks was tracked wrongly: " + JSON.stringify(copyEvent));
+    }
+
+    // A failed scan says which step failed, without the error text
+    await evalJs(`
+      window.realTesseract = Tesseract;
+      window.Tesseract = undefined;
+      document.getElementById("scanBtn").click();
+    `);
+    await sleep(100);
+    await expectTracked("OCR load failure", [
+      ["scan_started", null],
+      ["scan_outcome", { result: "error", error_stage: "ocr_load", screenshot_count: 1 }],
+    ]);
+    await evalJs("window.Tesseract = realTesseract; undefined");
     await expectPicker("unrecognised QS", {
       count: "2",
       kept: "Keeping 1 artifact you are looking for out of this post. " +

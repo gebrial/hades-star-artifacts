@@ -401,7 +401,7 @@
           <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner, Transport), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
           <li><strong>Artifact Storage Station:</strong> Reads stored artifact cards (including scrolled rows), level badges, boost %, and Light/Dark QS tech badges.</li>
           <li><strong>Looking for:</strong> Pick artifact types or Light/Dark QS boosts you want. They are listed as WTB, and matching artifacts of yours are left out of WTS. The level and boost limits only describe what you want from others. Your picks are saved in this browser.</li>
-          <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scan starts and outcomes, and successful copies. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
+          <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scans (screen type, screenshot count, duration, unrecognised QS boosts, and where a failure happened), misread reports, and copies with the post options used. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
           <li><strong>Discord-ready formats:</strong> Switch instantly between Scannable (color-coded emoji list), Table (aligned columns), and Compact (1 line per level).</li>
         </ul>
       </details>
@@ -418,6 +418,7 @@
   <script type="module">
     import {
       loadQsTemplates,
+      getOcrWorker,
       scanScreenshotFile,
       aggregateArtifacts,
       formatDiscordMessage,
@@ -429,7 +430,7 @@
       MAX_ARTIFACT_LEVEL,
       TYPE_EMOJI,
       POLARITY_EMOJI,
-    } from "./scanner.js?v=32";
+    } from "./scanner.js?v=33";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -550,6 +551,7 @@
     let lastScanResults = [];
     let qsTemplates = [];
     let isScanning = false;
+    let misreadTracked = false; // count each scan's misread report once
 
     loadQsTemplates("qs_icons")
       .then((t) => {
@@ -829,6 +831,17 @@
       }
     }
 
+    // Only fixed categories: r.planet can hold text read from the screenshot, so it is never sent
+    function scannedScreen(results) {
+      const screens = new Set(results.filter((r) => r.count > 0).map((r) => {
+        if (r.planet === "Artifact Storage Station") return "storage";
+        if (r.planet === "Artifact Container") return "container";
+        return "shipments";
+      }));
+      if (!screens.size) return "unknown";
+      return screens.size > 1 ? "mixed" : [...screens][0];
+    }
+
     scanBtn.addEventListener("click", async () => {
       if (!queuedFiles.length || isScanning) return;
       isScanning = true;
@@ -836,22 +849,28 @@
       const batch = queuedFiles.slice();
       renderThumbs(false);
       statusEl.className = "status";
+      const onProgress = (msg) => { statusEl.textContent = msg; };
+      let stage = "ocr_load";
       try {
         if (typeof Tesseract === "undefined") {
           throw new Error("OCR engine did not load. An internet connection is required to load Tesseract.js.");
         }
+        await getOcrWorker(onProgress);
+        stage = "icons";
         if (!qsTemplates.length) qsTemplates = await loadQsTemplates("qs_icons");
         await loadPickerBoosts();
+        stage = "scan";
+        const startedAt = performance.now(); // leaves out the first visit's OCR download
         const results = [];
         for (let i = 0; i < batch.length; i++) {
           const f = batch[i];
           statusEl.textContent = `Scanning ${i + 1}/${batch.length}: ${f.name}...`;
-          const res = await scanScreenshotFile(f, qsTemplates, {
-            onProgress: (msg) => { statusEl.textContent = msg; },
-          });
+          const res = await scanScreenshotFile(f, qsTemplates, { onProgress });
           results.push(res);
         }
+        const durationS = Math.round((performance.now() - startedAt) / 100) / 10;
         lastScanResults = results;
+        misreadTracked = false;
         lastAggregated = aggregateArtifacts(results);
         const total = lastAggregated.reduce((a, b) => a + b.qty, 0);
         reformat();
@@ -859,11 +878,17 @@
         reportHint.classList.add("hidden");
         resultSection.classList.remove("hidden");
         statusEl.textContent = `Done — found ${total} artifact(s) across ${results.length} screenshot(s).`;
-        void trackUsage("scan_outcome", { result: total > 0 ? "artifacts_found" : "no_artifacts" });
+        void trackUsage("scan_outcome", {
+          result: total > 0 ? "artifacts_found" : "no_artifacts",
+          screen: scannedScreen(results),
+          screenshot_count: results.length,
+          duration_s: durationS,
+          unknown_qs: results.flatMap((r) => r.artifacts).filter((a) => a.qs_tech === "Unknown").length,
+        });
       } catch (err) {
         statusEl.className = "status error";
         statusEl.textContent = `Scan failed: ${err.message}`;
-        void trackUsage("scan_outcome", { result: "error" });
+        void trackUsage("scan_outcome", { result: "error", error_stage: stage, screenshot_count: batch.length });
       } finally {
         isScanning = false;
         renderThumbs(false);
@@ -982,6 +1007,10 @@
 
     reportBtn.addEventListener("click", async () => {
       if (!lastScanResults.length) return;
+      if (!misreadTracked) {
+        misreadTracked = true;
+        void trackUsage("misread_reported", { screen: scannedScreen(lastScanResults) });
+      }
       const report = buildMisreadReport(lastScanResults);
       const copied = await copyToClipboard(report);
       const orig = reportBtn.textContent;
@@ -996,7 +1025,15 @@
     copyBtn.addEventListener("click", async () => {
       const orig = copyBtn.textContent;
       const copied = await copyToClipboard(discordOutput.value, discordOutput);
-      if (copied) void trackUsage("discord_post_copied");
+      if (copied) {
+        const { types, boosts } = currentPicks();
+        void trackUsage("discord_post_copied", {
+          style: styleEl.value,
+          tech_emojis: techEmojisEl.disabled ? "not_used" : techEmojisEl.value, // tables have no tech emojis
+          tool_link: includeCreditEl.checked,
+          looking_for: types.length + boosts.length > 0,
+        });
+      }
       copyBtn.textContent = copied ? "Copied!" : "Press Ctrl+C to copy";
       setTimeout(() => (copyBtn.textContent = orig), 1800);
     });
