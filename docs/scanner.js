@@ -643,6 +643,8 @@ function findShipmentsHeader(words) {
   return { cx: (left.x0 + right.x1) / 2 + unit * 0.018, top: left.y0 - unit * 0.704, unit };
 }
 
+const CROP_PADDING = 20;
+
 /** Upscale a header crop to dark text on white. `isInk` marks the text pixels, without the white border. */
 function renderHeaderCrop(srcCanvas, { x0, y0, x1, y1 }, capHeight, targetCapHeight) {
   const sx = Math.max(0, Math.round(x0));
@@ -653,7 +655,7 @@ function renderHeaderCrop(srcCanvas, { x0, y0, x1, y1 }, capHeight, targetCapHei
   if (cw < 12 || ch < capHeight || y0 < -1 || capHeight < 5) return null;
 
   const scale = targetCapHeight / capHeight;
-  const pad = 20;
+  const pad = CROP_PADDING;
   const w = Math.round(cw * scale);
   const h = Math.round(ch * scale);
   const canvas = document.createElement("canvas");
@@ -712,8 +714,8 @@ function cleanPlanetName(text) {
   const name = text
     .replace(/\s+/g, " ")
     .trim()
-    // A lone I, II or III reads as a mix of I, l, | and !. Digits are kept, as the name may have them.
-    .replace(/ [Il|!]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
+    // A lone I, II or III reads as a mix of I, l and |. Digits are kept, as the name may have them.
+    .replace(/ [Il|]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
   return /[\p{L}\p{N}]/u.test(name) ? name : null;
 }
 
@@ -792,7 +794,8 @@ function planetKey(name, crop) {
   let at = 0;
   for (const [i, char] of chars.entries()) {
     const { x0, x1, parts } = glyphs[i];
-    if (char.normalize("NFD").length > 1 || (parts > 1 && !/[ij!?:;=%]/.test(char))) return null;
+    // The thin tail of a g can come apart from its bowl.
+    if (char.normalize("NFD").length > 1 || (parts > 1 && !/[gij!?:;=%]/.test(char))) return null;
     const isSpaced = name[at] === " ";
     if (isSpaced) at++;
     at += char.length;
@@ -816,7 +819,8 @@ function planetKey(name, crop) {
  */
 async function readPlanetName(srcCanvas, ctx, { cx, top, unit, title }, worker) {
   const titleBottom = title ? findTitleBottom(ctx, title) : top + unit * 0.155;
-  const box = { x0: cx - unit * 1.15, y0: titleBottom + unit * 0.1, x1: cx + unit * 1.15, y1: titleBottom + unit * 0.27 };
+  // The bottom is low enough for the tails of letters like g, but above the tonnage.
+  const box = { x0: cx - unit * 1.15, y0: titleBottom + unit * 0.1, x1: cx + unit * 1.15, y1: titleBottom + unit * 0.28 };
   const readings = [];
   let label = null;
   let key = null;
@@ -825,7 +829,10 @@ async function readPlanetName(srcCanvas, ctx, { cx, top, unit, title }, worker) 
     for (const targetCapHeight of [44, 32, 60]) {
       const crop = renderHeaderCrop(srcCanvas, box, unit * 0.1, targetCapHeight);
       if (!crop) break;
-      const { text, confidence } = (await worker.recognize(crop.canvas)).data;
+      const { text, confidence, words = [] } = (await worker.recognize(crop.canvas)).data;
+      // Text that reaches the side of the crop is cut off there, so it is not the whole name.
+      const edge = CROP_PADDING + 16;
+      if (words.some((w) => /[\p{L}\p{N}]/u.test(w.text) && (w.bbox.x0 < edge || w.bbox.x1 > crop.canvas.width - edge))) continue;
       const name = cleanPlanetName(text || "");
       if (!name || confidence < MIN_AGREED_CONFIDENCE) continue;
       const reading = { name, confidence, key: planetKey(name, crop) };
@@ -2050,10 +2057,12 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
 
   // Artifact Container and Artifact Storage Station share the stored-card layout.
   const fullUpper = boxes.map((b) => b.text.toUpperCase()).join(" ");
-  const isArtifactContainer = /\bARTIFACT\s*CONTAINER\b/.test(fullUpper);
-  const isResearchStation = fullUpper.includes("RESEARCH") && fullUpper.includes("STATION");
-  const isStorageStation = (fullUpper.includes("STORAGE") && fullUpper.includes("STATION")) ||
-    /STORED\s*ARTIFACTS/.test(fullUpper);
+  // A planet can be named after a station, so check for the Shipments header first.
+  const isShipments = fullUpper.includes("DESTINATION") && words.some((w) => w.text === "SHIPMENTS");
+  const isArtifactContainer = !isShipments && /\bARTIFACT\s*CONTAINER\b/.test(fullUpper);
+  const isResearchStation = !isShipments && fullUpper.includes("RESEARCH") && fullUpper.includes("STATION");
+  const isStorageStation = !isShipments && ((fullUpper.includes("STORAGE") && fullUpper.includes("STATION")) ||
+    /STORED\s*ARTIFACTS/.test(fullUpper));
   if (isArtifactContainer || (isStorageStation && !isResearchStation)) {
     return parseStorageStation(srcCanvas, ctx, templates, worker, includeDebug, file.name, words);
   }
