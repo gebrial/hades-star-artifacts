@@ -593,6 +593,38 @@ async function run() {
       }
     }
 
+    // A reused OCR engine reads the full-page weight with an extra leading digit ("140 tons").
+
+    // Scanning the annotated fixture twice in one module keeps the same OCR worker, as the
+    // page does on a second scan or multi-file upload. Both scans must still resolve Lvl 11.
+    const annotatedPng = fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", "shipments-annotated.png")).toString("base64");
+    const reusedScans = await evalJs(`
+      (async () => {
+        const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?reuse-annotated");
+        const templates = await loadQsTemplates();
+        const scans = [];
+        for (let i = 0; i < 2; i++) {
+          const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${annotatedPng}")).blob());
+          const blob = await new Promise((resolve) => {
+            const canvas = document.createElement("canvas");
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+            canvas.getContext("2d").drawImage(bitmap, 0, 0);
+            canvas.toBlob(resolve, "image/png");
+          });
+          const file = new File([blob], "reused.png", { type: "image/png" });
+          const { artifacts } = await scanScreenshotFile(file, templates, { includeDebug: false });
+          scans.push(artifacts.map((a) => [a.type, a.qs_polarity, a.qs_tech, a.level, a.boost_pct]));
+        }
+        return scans;
+      })()
+    `);
+    const expectedAnnotated = annotatedRows.map(([type, polarity, tech, boost = 358]) =>
+      [type, polarity, tech, 11, boost]);
+    if (JSON.stringify(reusedScans) !== JSON.stringify([expectedAnnotated, expectedAnnotated])) {
+      throw new Error(`Annotated scan with reused OCR failed: ${JSON.stringify(reusedScans)}`);
+    }
+
     // At these sizes the OCR box of the SHIPMENTS title reaches down into the planet name.
     for (const [name, scale] of [
       ["shipments-panel.png", 0.85], ["desktop-shipments.png", 0.95], ["desktop-shipments.png", 1.1],

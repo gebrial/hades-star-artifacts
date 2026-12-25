@@ -217,7 +217,7 @@ function inferBadgePolarity(gray) {
   const p85 = percentile(gray, 85);
 
   if (mean >= 120 && p85 >= 180) return "Light";
-  if (std >= 5.0 && p15 <= 24.0) return "Dark";
+  if (std >= 5.0 && p15 <= 32.0) return "Dark";
   return null;
 }
 
@@ -1418,7 +1418,8 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     try {
       const sparseBoxes = extractOcrBoxes(await worker.recognize(scaled), scale);
       const sparseAnchors = findShipmentAnchors(sparseBoxes, true);
-      if (sparseAnchors.length && (sparseAnchors.length > anchors.length || !hasTypeAnchor)) {
+      if (sparseAnchors.length && (sparseAnchors.length > anchors.length ||
+        (!hasTypeAnchor && sparseAnchors.length === anchors.length))) {
         boxes = sparseBoxes;
         anchors = sparseAnchors;
       }
@@ -1500,8 +1501,9 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
       const tm = TONS_RE.exec(tonsCands[0].text);
       if (tm) tons = parseInt(tm[1], 10);
     }
-    if (!tons) {
-      tons = await readTonsFromCrop(srcCanvas, anchor, rowStep, worker);
+    if (!TONS_TO_LEVELS[tons]) {
+      const cropTons = await readTonsFromCrop(srcCanvas, anchor, rowStep, worker);
+      if (cropTons) tons = cropTons;
     }
     level = resolveShipmentLevel(level, tons);
 
