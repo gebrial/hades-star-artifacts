@@ -12,7 +12,7 @@ import path from "node:path";
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
 const DOCS_ROOT = path.join(PROJECT_ROOT, "docs");
 const TEST_FILE = path.join(import.meta.dirname, "test_static_browser.mjs");
-const TIMEOUT_MS = Number(process.env.SCANNER_TEST_TIMEOUT_MS) || 5 * 60 * 1000;
+const TIMEOUT_MS = Number(process.env.SCANNER_TEST_TIMEOUT_MS) || 8 * 60 * 1000;
 
 // test_static_browser.mjs silently skips these when they are missing, so require them here.
 const REQUIRED_SAMPLES = [

@@ -197,10 +197,10 @@ async function checkHeadersAndUncertainty(evalJs) {
     expect(`Planet with numeral ${numeral}`, header(result), planet(`1a - Arrakis ${numeral}`, "80/130 tons"));
   }
 
-  // Unreadable headers give null, not a guess.
+  // Unreadable headers give null, not a guess. What is left of a partly covered name could be a name too.
   const fillPanel = (x, y, w, h) => `context.fillStyle = "#21323a"; context.fillRect(${[x, y, w, h]});`;
-  const nameHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(290, 78, 40, 30) });
-  expect("Partly covered planet name", header(nameHidden).slice(1), [false, null, "80/130 tons"]);
+  const nameHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(225, 78, 160, 30) });
+  expect("Covered planet name", header(nameHidden), ["Shipments (planet name not read)", false, null, "80/130 tons"]);
   const totalHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(393, 103, 20, 20) });
   expect("Partly covered tonnage", header(totalHidden), planet("1a - Arrakis", null));
   const barMismatch = await scanImage(evalJs, fixture("shipments-panel.png"), {
@@ -281,6 +281,41 @@ async function checkHeadersAndUncertainty(evalJs) {
     [["Transport", 11, 358, false], ["Transport", 11, 0, true]]);
 
   if (failures.length) throw new Error("Header and uncertainty assertions failed:\n" + failures.join("\n"));
+}
+
+/** An edit that paints a planet name over the one in a phone Shipments screenshot. */
+const paintName = (name) => `
+  context.drawImage(canvas, 180, 310, 504, 14, 180, 324, 504, 48); // panel background over the old name
+  context.fillStyle = "rgb(98, 143, 163)";
+  context.font = "30px Arial";
+  context.textAlign = "center";
+  context.fillText(${JSON.stringify(name)}, 432, 359);
+`;
+
+/** Players can give a planet any name. The label shows it, and the key decides what may be merged. */
+async function checkPlanetNames(evalJs) {
+  const file = path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png");
+  if (!fs.existsSync(file)) return;
+  const unread = "Shipments (planet name not read)";
+  const failures = [];
+  for (const [name, key = `planet:${name.toLowerCase()}`, label = name] of [
+    ["Homeworld"], ["luna"], ["Base 42"], ["X-17/b"], ["The Great Hydrogen Farm"], ["42"], ["1"], ["Terra"],
+    ["Kepler-186f"], ["Bob's Mill"], ["rarity Type AVA"],
+    // One character, space or dot more makes another planet.
+    ["Arrakis"], ["Arrakis I"], ["Arrakis II"], ["Arrakis III"], ["Arrakis 1"], ["Arrakis 11"], ["Arrakis 111"],
+    ["Arrakis 1 1"], ["Arrakis1"], ["Arrakis."],
+    ["Ali"], ["All"],
+    ["Illinois", null], // I and l look the same, and OCR is not confident enough here
+    // Names that cannot be told from another one: a lost accent, a cut end and scripts OCR does not know.
+    ["\u00c9lan", null, "Elan"], ["Long name...", null], ["The Extremely Long Planet Name Of Doom", null, null],
+    ["\u0410\u0440\u0440\u0430\u043a\u0438\u0441", null, null], ["\u4e2d\u56fd\u661f\u7403", null, unread], ["", null, unread],
+  ]) {
+    const result = await scanImage(evalJs, file, { edit: paintName(name) });
+    console.log(`PLANET ${JSON.stringify(name)} -> ${JSON.stringify(result.planet)} -> ${JSON.stringify(result.locationKey)}`);
+    // A null label is one that is known to be wrong but harmless.
+    if (result.locationKey !== key || (label !== null && result.planet !== label)) failures.push(name);
+  }
+  if (failures.length) throw new Error(`Wrong label or key for planets: ${JSON.stringify(failures)}`);
 }
 
 /** What the page shows about the last scan. */
@@ -491,6 +526,44 @@ async function checkMergeOption(evalJs, send) {
         throw new Error("Expected one warning about missing tons: " + JSON.stringify(state.warnings));
       }
     }
+
+    // The same two views of planets with other names. Only equal names are merged.
+    const named = (...names) => shots.map((shot, i) => ({ ...shot, edit: shot.edit + paintName(names[i]) }));
+    for (const names of [["Arrakis 1", "Arrakis 11"], ["Arrakis I", "Arrakis II"], ["Arrakis", "Arrakis I"]]) {
+      const apart = await scanInPage(evalJs, named(...names));
+      assertEqual(`Shipments of ${names.join(" and ")}`, [apart.total, apart.isOptionVisible, apart.warnings], [9, false, []]);
+    }
+    const accented = await scanInPage(evalJs, named("\u00c9lan", "\u00c9lan"));
+    assertEqual("Shipments of a name without a key", [accented.total, accented.isOptionVisible], [9, false]);
+    if (accented.warnings.length !== 1 || !/may repeat/.test(accented.warnings[0])) {
+      throw new Error("Expected a warning about a possible repeat: " + JSON.stringify(accented.warnings));
+    }
+    const merged = await scanInPage(evalJs, named("Homeworld", "Homeworld"));
+    assertEqual("Scrolled Shipments of a plain name", [merged.total, sumOf(merged.cards, (card) => card.rows)], [6, 9]);
+
+    // Switching merging writes a new post, like the other format options do. That is not a hand edit.
+    const copies = await evalJs(`
+      (async () => {
+        const copies = [];
+        Object.defineProperty(window, "umami", {
+          configurable: true, get: () => ({ track: (event, data) => { copies.push([event, data?.edited]); } }), set() {},
+        });
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
+        const byId = (id) => document.getElementById(id);
+        const copy = async () => {
+          byId("copyBtn").click();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        };
+        byId("mergeOverlaps").click();
+        await copy();
+        byId("discordOutput").value += " edited";
+        await copy();
+        byId("mergeOverlaps").click();
+        await copy();
+        return copies;
+      })()
+    `);
+    assertEqual("Copies around switching merging", copies, [false, true, false].map((edited) => ["discord_post_copied", edited]));
   }
   console.log("MERGE OPTION CHECK OK");
 }
@@ -1026,37 +1099,6 @@ async function run() {
         })()
       `);
       if (planet !== "1a - Arrakis") throw new Error(`Wrong planet for ${name} at ${scale}x: ${planet}`);
-    }
-
-    // Players can give a planet any name, so paint some over a real one. A blank line must not give a name.
-    const arrakisPng = fs.readFileSync(path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png")).toString("base64");
-    const planetNames = ["Homeworld", "luna", "Base 42", "Arrakis 1", "X-17/b", "The Great Hydrogen Farm", ""];
-    const paintedPlanets = await evalJs(`
-      (async () => {
-        const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?planet");
-        const templates = await loadQsTemplates();
-        const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${arrakisPng}")).blob());
-        const planets = [];
-        for (const name of ${JSON.stringify(planetNames)}) {
-          const canvas = document.createElement("canvas");
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(bitmap, 0, 0);
-          ctx.drawImage(bitmap, 180, 310, 504, 14, 180, 324, 504, 48); // panel background over the old name
-          ctx.fillStyle = "rgb(98, 143, 163)";
-          ctx.font = "30px Arial";
-          ctx.textAlign = "center";
-          ctx.fillText(name, 432, 359);
-          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-          const file = new File([blob], "planet.png", { type: "image/png" });
-          planets.push((await scanScreenshotFile(file, templates, { includeDebug: false })).planet);
-        }
-        return planets;
-      })()
-    `);
-    if (JSON.stringify(paintedPlanets) !== JSON.stringify(planetNames.map((name) => name || "Shipments (planet name not read)"))) {
-      throw new Error(`Wrong painted planet names: ${JSON.stringify(paintedPlanets)}`);
     }
 
     // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon
@@ -1658,6 +1700,7 @@ async function run() {
     }
 
     await checkHeadersAndUncertainty(evalJs);
+    await checkPlanetNames(evalJs);
     await checkMergeOption(evalJs, send);
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 

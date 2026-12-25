@@ -336,7 +336,7 @@ function warnOfUnreadRepeats(originals) {
   return ordered.flatMap((result, i) => {
     const match = result.locationKey ? null : ordered.slice(0, i).find((earlier) => looksRepeated(result, earlier));
     if (!match) return [];
-    return [`${result.filename}: the name of the place could not be read, and this screenshot may repeat ${match.filename}. ` +
+    return [`${result.filename}: the name of the place could not be read for certain, and this screenshot may repeat ${match.filename}. ` +
       "Both were counted, so remove one if they show the same place."];
   });
 }

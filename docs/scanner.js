@@ -560,8 +560,8 @@ function extractOcrBoxes(ocrResult, scale = 1) {
 // 3b. Screen headers: planet name, tonnage used, storage count
 //
 // Full-page OCR merges these small lines with nearby graphics, so each one is re-read from its own
-// crop, placed relative to a large title that full-page OCR reads reliably. A reading counts only
-// when two crops at different scales agree on it. Otherwise it is null, never a guess.
+// crop, placed relative to a large title that full-page OCR reads reliably. A count or a location key
+// needs two crops at different scales that agree. Otherwise it is null, never a guess.
 // ---------------------------------------------------------------------------
 
 function extractWords(ocrResult, scale = 1) {
@@ -604,7 +604,7 @@ function findPhrases(words, phrase) {
 /** Locate the Shipments panel header. `unit` is the width of its SHIPMENTS title. */
 function findShipmentsHeader(words) {
   const title = words.filter((word) => word.text === "SHIPMENTS").sort((a, b) => a.y0 - b.y0)[0];
-  if (title) return { cx: (title.x0 + title.x1) / 2, top: title.y1 - (title.x1 - title.x0) * 0.155, unit: title.x1 - title.x0 };
+  if (title) return { cx: (title.x0 + title.x1) / 2, top: title.y1 - (title.x1 - title.x0) * 0.155, unit: title.x1 - title.x0, title };
   // The column headings below the title give the same geometry.
   const left = words.find((word) => word.text === "SHIPMENT");
   const right = left && words.find((word) => word.text === "REWARD" && Math.abs(word.y1 - left.y1) <= left.y1 - left.y0);
@@ -613,8 +613,8 @@ function findShipmentsHeader(words) {
   return { cx: (left.x0 + right.x1) / 2 + unit * 0.018, top: left.y0 - unit * 0.704, unit };
 }
 
-/** Upscale a header crop to dark text on white, and list its words as groups of ink columns. */
-function renderHeaderCrop(srcCanvas, { x0, y0, x1, y1 }, capHeight, targetCapHeight, wordGap) {
+/** Upscale a header crop to dark text on white. `isInk` marks the text pixels, without the white border. */
+function renderHeaderCrop(srcCanvas, { x0, y0, x1, y1 }, capHeight, targetCapHeight) {
   const sx = Math.max(0, Math.round(x0));
   const sy = Math.max(0, Math.round(y0));
   const cw = Math.min(srcCanvas.width, Math.round(x1)) - sx;
@@ -637,36 +637,18 @@ function renderHeaderCrop(srcCanvas, { x0, y0, x1, y1 }, capHeight, targetCapHei
   const img = ctx.getImageData(pad, pad, w, h);
   const gray = rgbaToGray(img.data, w, h);
   const background = percentile(gray, 50);
-  const text = percentile(gray, 99.5);
-  if (text - background < 18) return null;
-  const lo = background + (text - background) * 0.15;
-  const hi = background + (text - background) * 0.9;
-  const inkPerColumn = new Uint16Array(w);
+  const range = Math.max(18, percentile(gray, 99.5) - background);
+  const lo = background + range * 0.15;
+  const hi = background + range * 0.9;
+  const isInk = new Uint8Array(w * h);
   for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
     const v = Math.max(0, Math.min(255, 255 - ((gray[i] - lo) * 255) / (hi - lo)));
     img.data[p] = img.data[p + 1] = img.data[p + 2] = v;
-    if (v < 140) inkPerColumn[i % w]++;
+    if (v < 140) isInk[i] = 1;
   }
   ctx.putImageData(img, pad, pad);
 
-  const strokes = [];
-  for (let x = 0; x < w; x++) {
-    if (inkPerColumn[x] < 2) continue;
-    const last = strokes[strokes.length - 1];
-    if (last && x - last.x1 <= 1) {
-      last.x1 = x;
-      last.ink = Math.max(last.ink, inkPerColumn[x]);
-    } else {
-      strokes.push({ x0: x, x1: x, ink: inkPerColumn[x] });
-    }
-  }
-  const inkWords = [];
-  for (const stroke of strokes) {
-    const last = inkWords[inkWords.length - 1];
-    if (last && stroke.x0 - last[last.length - 1].x1 <= wordGap * scale) last.push(stroke);
-    else inkWords.push([stroke]);
-  }
-  return { canvas, inkWords, scale, capHeight: targetCapHeight };
+  return { canvas, isInk, w, h, capHeight: targetCapHeight };
 }
 
 async function recognizeLine(canvas, worker, whitelist) {
@@ -679,46 +661,156 @@ async function recognizeLine(canvas, worker, whitelist) {
 }
 
 /** Read a header crop at up to three scales and return the first value that two of them agree on. */
-async function readAgreedHeader(srcCanvas, box, capHeight, wordGap, worker, whitelist, parse) {
+async function readAgreedHeader(srcCanvas, box, capHeight, worker, whitelist, parse) {
   const seen = new Set();
   for (const targetCapHeight of [32, 44, 26]) {
-    const crop = renderHeaderCrop(srcCanvas, box, capHeight, targetCapHeight, wordGap);
+    const crop = renderHeaderCrop(srcCanvas, box, capHeight, targetCapHeight);
     if (!crop) return null;
-    const value = parse(await recognizeLine(crop.canvas, worker, whitelist), crop);
+    const value = parse(await recognizeLine(crop.canvas, worker, whitelist));
     if (value && seen.has(value)) return value;
     if (value) seen.add(value);
   }
   return null;
 }
 
-const ROMAN_NUMERAL_RE = /^(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})$/;
+// OCR confidence (0-100) a planet name reading needs when another crop size agrees with it, and when none does.
+const MIN_AGREED_CONFIDENCE = 50;
+const MIN_LONE_CONFIDENCE = 70;
 
-/**
- * Normalize a planet name such as "1a - Arrakis I". Returns null unless the text has that shape and
- * its word count matches the ink, so a dropped or invented "I" cannot turn one planet into another.
- */
-function parsePlanetName(text, { inkWords, scale, capHeight }, unit) {
-  const match = /^([0-9IlO|]{1,2})\s*([a-z])\s*[-\u2013\u2014]\s*(\S.*)$/.exec(text.replace(/\s+/g, " "));
-  if (!match) return null;
-  const sector = match[1].replace(/[Il|]/g, "1").replace(/O/g, "0");
-  if (!/^[1-9]\d?$/.test(sector)) return null;
-  const parts = match[3].trim().split(" ");
-  const dash = inkWords.findIndex((word) => word.length === 1 && word[0].ink < capHeight * 0.3);
-  if (dash < 1 || inkWords.length - dash - 1 !== parts.length) return null;
-
-  // A trailing I, II or III reads as any mix of I, l, 1, | and !. Its strokes are countable.
-  if (parts.length > 1 && /^[Il1|!]{1,3}$/.test(parts[parts.length - 1])) {
-    const strokes = inkWords[inkWords.length - 1];
-    if (strokes.some(({ x0, x1 }) => x1 - x0 + 1 > unit * scale * 0.035)) return null;
-    parts[parts.length - 1] = "I".repeat(strokes.length);
-  }
-  const numeral = parts.length > 1 && ROMAN_NUMERAL_RE.test(parts[parts.length - 1]) ? parts.length - 1 : parts.length;
-  if (!parts.slice(0, numeral).every((part) => /^\p{Lu}[\p{L}'\u2019-]*\p{Ll}$/u.test(part))) return null;
-  return `${sector}${match[2]} - ${parts.join(" ")}`;
+/** Tidy one reading of a planet name. Players can type any name, so the text itself is not validated. */
+function cleanPlanetName(text) {
+  const name = text
+    .replace(/\s+/g, " ")
+    .trim()
+    // A lone I, II or III reads as a mix of I, l, | and !. Digits are kept, as the name may have them.
+    .replace(/ [Il|!]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
+  return /[\p{L}\p{N}]/u.test(name) ? name : null;
 }
 
-function planetKey(name) {
-  return `planet:${name.toLowerCase()}`;
+/** Find where the white letters of a title end. OCR boxes can reach well below them. */
+function findTitleBottom(ctx, { x0, y0, x1, y1 }) {
+  const left = Math.max(0, Math.round(x0));
+  const top = Math.max(0, Math.round(y0));
+  const w = Math.round(x1) - left;
+  const h = Math.round(y1) - top;
+  if (w < 1 || h < 1) return y1;
+  const data = ctx.getImageData(left, top, w, h).data;
+  for (let y = h - 1; y >= 0; y--) {
+    let white = 0;
+    // The planet name and the bar below the title are blue, so their red stays low.
+    for (let x = 0; x < w; x++) if (data[(y * w + x) * 4] > 200) white++;
+    if (white >= w * 0.08) return top + y + 1;
+  }
+  return y1;
+}
+
+/** List the characters in a crop from left to right by their connected ink. Dots and accents join their letter. */
+function findGlyphs({ isInk, w, h, capHeight }) {
+  const seen = new Uint8Array(isInk);
+  const parts = [];
+  for (let start = 0; start < seen.length; start++) {
+    if (!seen[start]) continue;
+    seen[start] = 0;
+    const stack = [start];
+    const part = { x0: w, x1: 0, area: 0, parts: 1 };
+    while (stack.length) {
+      const i = stack.pop();
+      const x = i % w;
+      const y = (i - x) / w;
+      part.x0 = Math.min(part.x0, x);
+      part.x1 = Math.max(part.x1, x + 1);
+      part.area++;
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+          if (!seen[ny * w + nx]) continue;
+          seen[ny * w + nx] = 0;
+          stack.push(ny * w + nx);
+        }
+      }
+    }
+    if (part.area >= capHeight * capHeight * 0.005) parts.push(part);
+  }
+  const glyphs = [];
+  for (const part of parts.sort((a, b) => a.x0 - b.x0)) {
+    const last = glyphs[glyphs.length - 1];
+    const overlap = last ? Math.min(last.x1, part.x1) - part.x0 : 0;
+    if (last && overlap >= Math.min(last.x1 - last.x0, part.x1 - part.x0) * 0.6) {
+      last.x1 = Math.max(last.x1, part.x1);
+      last.parts++;
+    } else {
+      glyphs.push({ ...part });
+    }
+  }
+  return glyphs;
+}
+
+/**
+ * Turn one reading of a planet name into a location key, or null if the reading does not fit the ink. A key
+ * decides whether artifacts are merged, so a dropped or invented character, space or accent must not turn
+ * one name into another. I, l, 1 and | are read as each other, so only a wide one counts as a 1. Readings of
+ * accents are not reliable enough for a key.
+ */
+function planetKey(name, crop) {
+  const glyphs = findGlyphs(crop);
+  const chars = [...name.replaceAll(" ", "")];
+  const margin = crop.capHeight * 0.5;
+  // A name that reaches the edge of the crop or ends in dots is only the start of a longer one.
+  if (!glyphs.length || glyphs[0].x0 < margin || glyphs[glyphs.length - 1].x1 > crop.w - margin) return null;
+  if (glyphs.length !== chars.length || /(\.\.|\u2026)$/.test(name)) return null;
+
+  let key = "";
+  let at = 0;
+  for (const [i, char] of chars.entries()) {
+    const { x0, x1, parts } = glyphs[i];
+    if (char.normalize("NFD").length > 1 || (parts > 1 && !/[ij!?:;=%]/.test(char))) return null;
+    const isSpaced = name[at] === " ";
+    if (isSpaced) at++;
+    at += char.length;
+    if (i && /[\p{L}\p{N}]{2}/u.test(chars[i - 1] + char)) {
+      const gap = (x0 - glyphs[i - 1].x1) / crop.capHeight;
+      if (isSpaced ? gap < 0.25 : gap > 0.5) return null;
+    }
+    key += (isSpaced ? " " : "") + (/[Il1|]/.test(char) ? (x1 - x0 > crop.capHeight * 0.22 ? "1" : "|") : char);
+  }
+  key = key
+    .replace(/(?<= |^)\|+(?= |$)/g, (numeral) => "i".repeat(numeral.length))
+    .replaceAll("|", "l")
+    .replace(/ - ?|- /g, " - "); // the spaces around a dash are too narrow to be read reliably
+  return `planet:${key.toLowerCase()}`;
+}
+
+/**
+ * Read the planet name under the SHIPMENTS title from crops at up to three sizes. Returns:
+ *  - label: a name that two sizes agree on, else the most confident reading, or null if none is confident
+ *  - key: the location key that two sizes agree on, or null
+ */
+async function readPlanetName(srcCanvas, ctx, { cx, top, unit, title }, worker) {
+  const titleBottom = title ? findTitleBottom(ctx, title) : top + unit * 0.155;
+  const box = { x0: cx - unit * 1.15, y0: titleBottom + unit * 0.1, x1: cx + unit * 1.15, y1: titleBottom + unit * 0.27 };
+  const readings = [];
+  let label = null;
+  let key = null;
+  await worker.setParameters({ tessedit_pageseg_mode: "7" });
+  try {
+    for (const targetCapHeight of [44, 32, 60]) {
+      const crop = renderHeaderCrop(srcCanvas, box, unit * 0.1, targetCapHeight);
+      if (!crop) break;
+      const { text, confidence } = (await worker.recognize(crop.canvas)).data;
+      const name = cleanPlanetName(text || "");
+      if (!name || confidence < MIN_AGREED_CONFIDENCE) continue;
+      const reading = { name, confidence, key: planetKey(name, crop) };
+      if (!label && readings.some((r) => r.name === name)) label = name;
+      if (!key && reading.key && readings.some((r) =>
+        r.key === reading.key && Math.max(r.confidence, confidence) >= MIN_LONE_CONFIDENCE)) key = reading.key;
+      readings.push(reading);
+      if (label && key) break;
+    }
+  } finally {
+    await worker.setParameters({ tessedit_pageseg_mode: "3" });
+  }
+  const best = readings.sort((a, b) => b.confidence - a.confidence)[0];
+  if (!label && best && best.confidence >= MIN_LONE_CONFIDENCE) label = best.name;
+  return { label, key };
 }
 
 function parseUsedOfCapacity(text) {
@@ -753,23 +845,18 @@ function readTonnageBar(ctx, imgW, imgH, { cx, top, unit }) {
 
 async function readShipmentsHeader(srcCanvas, ctx, words, worker) {
   const header = findShipmentsHeader(words);
-  if (!header) return { name: null, total: null };
+  if (!header) return { label: null, key: null, total: null };
   const { cx, top, unit } = header;
-  const name = await readAgreedHeader(
-    srcCanvas,
-    { x0: cx - unit * 1.15, y0: top + unit * 0.265, x1: cx + unit * 1.15, y1: top + unit * 0.425 },
-    unit * 0.1, unit * 0.031, worker, "",
-    (text, crop) => parsePlanetName(text, crop, unit)
-  );
+  const name = await readPlanetName(srcCanvas, ctx, header, worker);
   const used = await readAgreedHeader(
     srcCanvas,
     { x0: cx + unit * 0.53, y0: top + unit * 0.425, x1: cx + unit * 1.03, y1: top + unit * 0.545 },
-    unit * 0.08, unit * 0.036, worker, "0123456789/", parseUsedOfCapacity
+    unit * 0.08, worker, "0123456789/", parseUsedOfCapacity
   );
   let total = toTotal(used, "tons");
   const filled = total && readTonnageBar(ctx, srcCanvas.width, srcCanvas.height, header);
   if (filled !== null && total && Math.abs(filled - total.used / total.capacity) > 0.03) total = null;
-  return { name, total };
+  return { ...name, total };
 }
 
 const STATIONS = [
@@ -814,7 +901,7 @@ async function readStationHeader(srcCanvas, words, cards, worker) {
     const used = await readAgreedHeader(
       srcCanvas,
       { x0: label.x0 + unit * 2.3, y0: cy - unit * 0.07, x1: label.x0 + unit * 2.97, y1: cy + unit * 0.07 },
-      unit * 0.095, unit * 0.036, worker, "0123456789/", parseUsedOfCapacity
+      unit * 0.095, worker, "0123456789/", parseUsedOfCapacity
     );
     total = toTotal(used, "count");
   }
@@ -828,105 +915,6 @@ function checkTotal(total, artifacts) {
     ? artifacts.filter((a) => !a.carried).length
     : artifacts.reduce((sum, a) => sum + (a.uncertain.includes("level") ? 0 : a.tons || 0), 0);
   return visible > total.used ? null : total;
-}
-
-// OCR confidence (0-100) a planet name reading needs when another crop size agrees with it, and when none does.
-const MIN_AGREED_CONFIDENCE = 50;
-const MIN_LONE_CONFIDENCE = 70;
-
-/** Tidy one reading of a planet name. Players can type any name, so the text itself is not validated. */
-function cleanPlanetName(text) {
-  const name = text
-    .replace(/\s+/g, " ")
-    .trim()
-    // A lone I, II or III reads as a mix of I, l, | and !. Digits are kept, as the name may have them.
-    .replace(/ [Il|!]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
-  return /[\p{L}\p{N}]/u.test(name) ? name : null;
-}
-
-/** Enlarge a crop and stretch its own contrast to dark text on white. */
-function renderDimTextCrop(srcCanvas, x0, y0, x1, y1, scale) {
-  const pad = 20;
-  const w = Math.round((x1 - x0) * scale);
-  const h = Math.round((y1 - y0) * scale);
-  const canvas = document.createElement("canvas");
-  canvas.width = w + pad * 2;
-  canvas.height = h + pad * 2;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(srcCanvas, x0, y0, x1 - x0, y1 - y0, pad, pad, w, h);
-  const img = ctx.getImageData(pad, pad, w, h);
-  const d = img.data;
-  const gray = new Float32Array(w * h);
-  for (let i = 0; i < gray.length; i++) {
-    gray[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
-  }
-  const sorted = gray.slice().sort();
-  const background = sorted[Math.floor(sorted.length * 0.5)];
-  const range = Math.max(18, sorted[Math.floor(sorted.length * 0.995)] - background);
-  for (let i = 0; i < gray.length; i++) {
-    // The pixel array clamps to 0-255.
-    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255 - ((gray[i] - background - range * 0.15) * 255) / (range * 0.75);
-  }
-  ctx.putImageData(img, pad, pad);
-  return canvas;
-}
-
-/** Find where the white letters of a title end. OCR boxes can reach well below them. */
-function findTitleBottom(ctx, { x0, y0, x1, y1 }) {
-  const left = Math.max(0, Math.round(x0));
-  const top = Math.max(0, Math.round(y0));
-  const w = Math.round(x1) - left;
-  const h = Math.round(y1) - top;
-  if (w < 1 || h < 1) return y1;
-  const data = ctx.getImageData(left, top, w, h).data;
-  for (let y = h - 1; y >= 0; y--) {
-    let white = 0;
-    // The planet name and the bar below the title are blue, so their red stays low.
-    for (let x = 0; x < w; x++) if (data[(y * w + x) * 4] > 200) white++;
-    if (white >= w * 0.08) return top + y + 1;
-  }
-  return y1;
-}
-
-/**
- * Read the planet name under the SHIPMENTS title. Full-page OCR can skip that small dim line or join it
- * to the bar and tonnage below it, so it is read from its own enlarged crop. Returns a name that two
- * sizes of the crop agree on, else the most confident reading, or null if none is confident.
- */
-async function readPlanetName(srcCanvas, ctx, boxes, worker) {
-  const title = boxes
-    .flatMap((b) => (b.isWord ? [] : b.words))
-    .find((w) => w.text.toUpperCase().replace(/[^A-Z]/g, "") === "SHIPMENTS");
-  if (!title) return null;
-
-  // Everything in the header scales with the width of the title.
-  const unit = title.x1 - title.x0;
-  const cx = (title.x0 + title.x1) / 2;
-  const x0 = Math.max(0, Math.round(cx - unit * 1.15));
-  const x1 = Math.min(srcCanvas.width, Math.round(cx + unit * 1.15));
-  const titleBottom = findTitleBottom(ctx, title);
-  const y0 = Math.round(titleBottom + unit * 0.1);
-  const y1 = Math.min(srcCanvas.height, Math.round(titleBottom + unit * 0.27));
-  if (x1 - x0 < 12 || y1 - y0 < 5) return null;
-
-  const readings = [];
-  await worker.setParameters({ tessedit_pageseg_mode: "7" });
-  try {
-    for (const targetUnit of [440, 320, 600]) {
-      const crop = renderDimTextCrop(srcCanvas, x0, y0, x1, y1, targetUnit / unit);
-      const { text, confidence } = (await worker.recognize(crop)).data;
-      const name = cleanPlanetName(text || "");
-      if (!name || confidence < MIN_AGREED_CONFIDENCE) continue;
-      if (readings.some((r) => r.name === name)) return name;
-      readings.push({ name, confidence });
-    }
-  } finally {
-    await worker.setParameters({ tessedit_pageseg_mode: "3" });
-  }
-  const best = readings.sort((a, b) => b.confidence - a.confidence)[0];
-  return best && best.confidence >= MIN_LONE_CONFIDENCE ? best.name : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1791,8 +1779,8 @@ function readQsBadge(ctx, imgW, imgH, [x0, y0, x1, y1], templates, artType) {
 /**
  * Assemble the scan result shared by every screen type.
  *  - planet: label for people. It may describe the screen when no title was read.
- *  - locationRead / locationKey: whether the title or planet name was read, and an id for that place
- *    (null when it was not). Only equal keys mean the same place.
+ *  - locationRead / locationKey: whether the title or planet name was read well enough to tell places apart,
+ *    and an id for that place (null when it was not). Only equal keys mean the same place.
  *  - total: {used, capacity, unit: "count" | "tons"} from the header, or null.
  *  - artifacts: each has row (and col for cards) counted from the first visible one, `uncertain`
  *    (any of "type", "level", "boost", "qs" that were guessed or partly hidden), and `clipped`.
@@ -1884,13 +1872,12 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
     }
   }
 
-  const label = await readPlanetName(srcCanvas, ctx, boxes, worker);
-  const { name, total } = await readShipmentsHeader(srcCanvas, ctx, words, worker);
+  const { label, key, total } = await readShipmentsHeader(srcCanvas, ctx, words, worker);
   if (!anchors.length) {
     const isResearchTitle = isResearchStation && findPhrases(words, ["RESEARCH", "STATION"]).length > 0;
     return buildScanResult(srcCanvas, file.name, includeDebug, {
       planet: label || (isResearchTitle ? "Research Station" : null),
-      locationKey: name ? planetKey(name) : isResearchTitle ? "research-station" : null,
+      locationKey: key || (isResearchTitle && !label ? "research-station" : null),
       total,
       artifacts: [],
     });
@@ -2043,7 +2030,7 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
 
   return buildScanResult(srcCanvas, file.name, includeDebug, {
     planet: label || "Shipments (planet name not read)",
-    locationKey: name ? planetKey(name) : null,
+    locationKey: key,
     total,
     artifacts: detections,
   });
