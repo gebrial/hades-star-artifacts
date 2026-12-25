@@ -339,6 +339,10 @@ function mergePlace(name, shots) {
       warnings.push(`${name}: the scrollbars and the artifacts do not agree on how the screenshots overlap, so the contents may have changed between them. Check the count.`);
     }
     if (joined.rowCount && totals.length < 2) unseenRows = findUnseenRows(joined, total);
+    // Scrollbars settle the overlap, but without a total nothing confirms it. One view that holds everything needs no check.
+    if (joined.rowCount && !groupTotal && joined.list.slots.size > Math.max(...group.map(({ items }) => items.length))) {
+      warnings.push(`${name}: the screenshots were lined up by their scrollbars, but no total confirms the count.${describeRows(unseenRows)} Check the count.`);
+    }
     if (!list) list = joined.list;
     else if (joinChangedList(list, joined.list)) isOutdated = true;
     else isChanged = true;

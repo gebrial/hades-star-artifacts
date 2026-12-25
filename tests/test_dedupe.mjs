@@ -71,6 +71,7 @@ function placedStorage(text, from, to, { used = text.split(" ").length } = {}) {
   const rowCount = Math.ceil(text.split(" ").length / 4);
   return storage(slice(text, from * 4, to * 4), used, { scroll: { firstRow: from, rowCount } });
 }
+const sevenMiners = "M9 M9 M9 M9 M9 M9 M9";
 const container = (text) => shot(text, { place: "container", columns: 4 });
 
 function permutations(items) {
@@ -167,6 +168,10 @@ const CASES = [
   ["placed: a chain that ends unseen", [[1, 4], [2, 6], [3, 7]].map(([from, to]) => placed(tenMiners, from, to)), 6,
     [/32 tons may be missing.*rows 1, 8, 9, 10 /]],
   ["placed: total unread", [placed(tenMiners, 0, 6), { ...placed(tenMiners, 4, 10), total: null }], 10, []],
+  ["placed: no total, rows unseen", [placed(sevenMiners, 0, 3), placed(sevenMiners, 2, 5)].map((view) => ({ ...view, total: null })), 5,
+    [/no total confirms.*in rows 6, 7 of the list/]],
+  ["placed: no total, one view holds everything read", [placed(sevenMiners, 0, 5), placed(sevenMiners, 2, 5)]
+    .map((view) => ({ ...view, total: null })), 5, []],
   ["placed: rows missed in both views", [
     planet("M9 M9 . M9 M9 M9", 80, { scroll: { firstRow: 0, rowCount: 10 } }),
     planet("M9 . M9 M9 M9 M9", 80, { scroll: { firstRow: 4, rowCount: 10 } })], 9, [/8 tons may be missing.*in row 3 /]],

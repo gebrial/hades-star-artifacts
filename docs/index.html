@@ -452,7 +452,7 @@
       TYPE_EMOJI,
       POLARITY_EMOJI,
     } from "./scanner.js?v=38";
-    import { dedupeScanResults } from "./dedupe.js?v=4";
+    import { dedupeScanResults } from "./dedupe.js?v=5";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -1002,6 +1002,11 @@
         const kept = isMerging() ? lastDedupe.results[index].artifacts.values() : null;
         const rows = f.artifacts.map((a, i) => (kept && !merged[i] ? kept.next().value : a));
         const mergedCount = merged.filter(Boolean).length;
+        const unreadLevels = rows.filter((a, i) => !merged[i] && !a.level).length;
+        if (unreadLevels) {
+          addWarning(`${f.filename}: The level of ${unreadLevels} artifact(s) could not be read, often because the card is cut off. ` +
+            "They are listed under Other. Add a screenshot that shows them in full.");
+        }
         const mergedNote = mergedCount ? `, ${mergedCount} merged` : "";
         card.innerHTML = `
           <div class="planet-head">

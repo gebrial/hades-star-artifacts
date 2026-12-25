@@ -498,7 +498,10 @@ async function checkScrolledStorage(evalJs) {
   const [top, middle, bottom] = ["top", "middle", "bottom"].map((name) =>
     ({ name: `${name}.png`, file: path.join(PROJECT_ROOT, "tests", "fixtures", `storage-scrolled-${name}.png`) }));
   for (const [shots, total, all, warning] of [
-    [[top, bottom], 10, 10], [[bottom, top], 10, 10], [[top, middle], 10, 14], [[middle, top], 10, 14],
+    // The last row of the middle view is cut off too high to show its level.
+    [[top, bottom], 10, 10], [[bottom, top], 10, 10],
+    [[top, middle], 10, 14, /middle\.png: The level of 2 artifact\(s\) could not be read/],
+    [[middle, top], 10, 14, /middle\.png: The level of 2 artifact\(s\) could not be read/],
     [[top, middle, bottom], 10, 16], [[bottom, middle, top], 10, 16], [[middle, bottom, top], 10, 16],
     [[middle, bottom], 6, 8, /4 artifacts may be missing.*in row 1 of the list/],
   ]) {

@@ -1,5 +1,5 @@
 const SHELL_CACHE_PREFIX = "hs-artifacts-shell-";
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v29`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v30`;
 const SHARE_CACHE = "hs-artifacts-shared-v1";
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i;
 
@@ -8,7 +8,7 @@ const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./scanner.js?v=38",
-  "./dedupe.js?v=4",
+  "./dedupe.js?v=5",
   "./qs_icons/silhouettes.json?v=8",
   QS_MANIFEST,
   "./manifest.webmanifest",
