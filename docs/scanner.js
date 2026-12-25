@@ -409,7 +409,10 @@ export function loadQsTemplates(basePath = "qs_icons") {
       });
     }
     return templates;
-  })();
+  })().catch((err) => {
+    qsTemplatesPromise = null; // let the next scan try again
+    throw err;
+  });
   return qsTemplatesPromise;
 }
 
@@ -444,25 +447,44 @@ function matchQsTech(badgeGray, bw, bh, polarity, templates, artifactType, thres
 // 3. Tesseract.js Worker + Contrast-Boosted Preprocessing
 // ---------------------------------------------------------------------------
 
-async function getOcrWorker(onProgress) {
+// Runs the page's Tesseract.js script tag again, for when it failed to download with the page
+function reloadTesseractScript() {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = document.querySelector('script[src*="tesseract"]').src;
+    script.onload = resolve;
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("Tesseract.js failed to load from CDN."));
+    };
+    document.head.append(script);
+  });
+}
+
+export async function getOcrWorker(onProgress) {
   if (!ocrWorkerPromise) {
     ocrWorkerPromise = (async () => {
-      if (typeof Tesseract === "undefined") {
-        throw new Error("Tesseract.js failed to load from CDN.");
-      }
       if (onProgress) onProgress("Loading OCR engine (first visit downloads ~12 MB)...");
-      const worker = await Tesseract.createWorker("eng", 1, {
-        logger: (m) => {
-          if (onProgress && m.status && typeof m.progress === "number") {
-            const pct = Math.round(m.progress * 100);
-            if (m.status.includes("loading") || m.status.includes("initializing")) {
-              onProgress(`OCR: ${m.status} (${pct}%)`);
+      if (typeof Tesseract === "undefined") await reloadTesseractScript();
+      return new Promise((resolve, reject) => {
+        Tesseract.createWorker("eng", 1, {
+          logger: (m) => {
+            if (onProgress && m.status && typeof m.progress === "number") {
+              const pct = Math.round(m.progress * 100);
+              if (m.status.includes("loading") || m.status.includes("initializing")) {
+                onProgress(`OCR: ${m.status} (${pct}%)`);
+              }
             }
-          }
-        },
+          },
+          // If the language data fails to download, createWorker never settles and only this is called
+          errorHandler: reject,
+        }).then(resolve, reject);
       });
-      return worker;
-    })();
+    })().catch((err) => {
+      ocrWorkerPromise = null; // let the next scan try again
+      console.warn("OCR engine failed to load:", err);
+      throw new Error("The OCR engine did not load. Check your internet connection, then scan again.");
+    });
   }
   return ocrWorkerPromise;
 }
@@ -808,6 +830,105 @@ function checkTotal(total, artifacts) {
   return visible > total.used ? null : total;
 }
 
+// OCR confidence (0-100) a planet name reading needs when another crop size agrees with it, and when none does.
+const MIN_AGREED_CONFIDENCE = 50;
+const MIN_LONE_CONFIDENCE = 70;
+
+/** Tidy one reading of a planet name. Players can type any name, so the text itself is not validated. */
+function cleanPlanetName(text) {
+  const name = text
+    .replace(/\s+/g, " ")
+    .trim()
+    // A lone I, II or III reads as a mix of I, l, | and !. Digits are kept, as the name may have them.
+    .replace(/ [Il|!]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
+  return /[\p{L}\p{N}]/u.test(name) ? name : null;
+}
+
+/** Enlarge a crop and stretch its own contrast to dark text on white. */
+function renderDimTextCrop(srcCanvas, x0, y0, x1, y1, scale) {
+  const pad = 20;
+  const w = Math.round((x1 - x0) * scale);
+  const h = Math.round((y1 - y0) * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w + pad * 2;
+  canvas.height = h + pad * 2;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(srcCanvas, x0, y0, x1 - x0, y1 - y0, pad, pad, w, h);
+  const img = ctx.getImageData(pad, pad, w, h);
+  const d = img.data;
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < gray.length; i++) {
+    gray[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  }
+  const sorted = gray.slice().sort();
+  const background = sorted[Math.floor(sorted.length * 0.5)];
+  const range = Math.max(18, sorted[Math.floor(sorted.length * 0.995)] - background);
+  for (let i = 0; i < gray.length; i++) {
+    // The pixel array clamps to 0-255.
+    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255 - ((gray[i] - background - range * 0.15) * 255) / (range * 0.75);
+  }
+  ctx.putImageData(img, pad, pad);
+  return canvas;
+}
+
+/** Find where the white letters of a title end. OCR boxes can reach well below them. */
+function findTitleBottom(ctx, { x0, y0, x1, y1 }) {
+  const left = Math.max(0, Math.round(x0));
+  const top = Math.max(0, Math.round(y0));
+  const w = Math.round(x1) - left;
+  const h = Math.round(y1) - top;
+  if (w < 1 || h < 1) return y1;
+  const data = ctx.getImageData(left, top, w, h).data;
+  for (let y = h - 1; y >= 0; y--) {
+    let white = 0;
+    // The planet name and the bar below the title are blue, so their red stays low.
+    for (let x = 0; x < w; x++) if (data[(y * w + x) * 4] > 200) white++;
+    if (white >= w * 0.08) return top + y + 1;
+  }
+  return y1;
+}
+
+/**
+ * Read the planet name under the SHIPMENTS title. Full-page OCR can skip that small dim line or join it
+ * to the bar and tonnage below it, so it is read from its own enlarged crop. Returns a name that two
+ * sizes of the crop agree on, else the most confident reading, or null if none is confident.
+ */
+async function readPlanetName(srcCanvas, ctx, boxes, worker) {
+  const title = boxes
+    .flatMap((b) => (b.isWord ? [] : b.words))
+    .find((w) => w.text.toUpperCase().replace(/[^A-Z]/g, "") === "SHIPMENTS");
+  if (!title) return null;
+
+  // Everything in the header scales with the width of the title.
+  const unit = title.x1 - title.x0;
+  const cx = (title.x0 + title.x1) / 2;
+  const x0 = Math.max(0, Math.round(cx - unit * 1.15));
+  const x1 = Math.min(srcCanvas.width, Math.round(cx + unit * 1.15));
+  const titleBottom = findTitleBottom(ctx, title);
+  const y0 = Math.round(titleBottom + unit * 0.1);
+  const y1 = Math.min(srcCanvas.height, Math.round(titleBottom + unit * 0.27));
+  if (x1 - x0 < 12 || y1 - y0 < 5) return null;
+
+  const readings = [];
+  await worker.setParameters({ tessedit_pageseg_mode: "7" });
+  try {
+    for (const targetUnit of [440, 320, 600]) {
+      const crop = renderDimTextCrop(srcCanvas, x0, y0, x1, y1, targetUnit / unit);
+      const { text, confidence } = (await worker.recognize(crop)).data;
+      const name = cleanPlanetName(text || "");
+      if (!name || confidence < MIN_AGREED_CONFIDENCE) continue;
+      if (readings.some((r) => r.name === name)) return name;
+      readings.push({ name, confidence });
+    }
+  } finally {
+    await worker.setParameters({ tessedit_pageseg_mode: "3" });
+  }
+  const best = readings.sort((a, b) => b.confidence - a.confidence)[0];
+  return best && best.confidence >= MIN_LONE_CONFIDENCE ? best.name : null;
+}
+
 // ---------------------------------------------------------------------------
 // 4. Main Screenshot Parser + Debug Overlay Renderer
 // ---------------------------------------------------------------------------
@@ -872,7 +993,7 @@ function findGreenBoostPill(ctx, imgW, imgH, anchor, rowStep) {
 
   const data = ctx.getImageData(sx0, sy0, sw, sh).data;
   const xs = [];
-  const ys = [];
+  const allYs = [];
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
       const p = (y * sw + x) * 4;
@@ -883,15 +1004,16 @@ function findGreenBoostPill(ctx, imgW, imgH, anchor, rowStep) {
       const gb = Math.abs(g - b);
       if (gr >= 22 && gr <= 58 && br >= 15 && br <= 48 && gb <= 18 && g >= 85 && g <= 155) {
         xs.push(x);
-        ys.push(y);
+        allYs.push(y);
       }
     }
   }
   if (xs.length < 150) return null;
-  xs.sort((a, b) => a - b);
-  ys.sort((a, b) => a - b);
-  const x0 = xs[Math.floor(xs.length * 0.02)];
-  const x1 = xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.98))];
+  const sortedXs = [...xs].sort((a, b) => a - b);
+  const x0 = sortedXs[Math.floor(xs.length * 0.02)];
+  const x1 = sortedXs[Math.min(xs.length - 1, Math.floor(xs.length * 0.98))];
+  // Shield hexagons have pill-coloured pixels too, so measure the height right of the hexagon.
+  const ys = allYs.filter((_, i) => xs[i] >= x1 - (x1 - x0) * 0.4).sort((a, b) => a - b);
   const y0 = ys[Math.floor(ys.length * 0.02)];
   const y1 = ys[Math.min(ys.length - 1, Math.floor(ys.length * 0.98))];
   const pw = x1 - x0 + 1;
@@ -928,7 +1050,8 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i], g = d[i + 1], b = d[i + 2];
-      const isMintDigit = g > r + 20 && b > r + 8 && g >= 126 && g <= 202 && (b - g) <= 2 && (g - b) <= 28;
+      // Digits are pale mint on faded rows and bright mint on the rest. Cyan Shield rings have g close to b.
+      const isMintDigit = g > r + 20 && b > r + 8 && g >= 126 && (g - b) >= 6 && (g - b) <= 45;
       if (!isMintDigit) {
         d[i] = d[i + 1] = d[i + 2] = 255;
       } else {
@@ -938,7 +1061,21 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
       }
       d[i + 3] = 255;
     }
+    // Cut at the emptiest column between the '+' and the first digit, so neither a stray '+' nor a
+    // clipped digit is read. The search starts at the digit side.
+    let cut = 0;
+    let leastInk = Infinity;
+    for (let x = Math.min(img.width - 1, Math.round((pill.x1 - pill.h * 1.45 - x0) * scale)); x >= 0; x--) {
+      let ink = 0;
+      for (let y = 0; y < img.height; y++) ink += 255 - d[(y * img.width + x) * 4];
+      if (ink < leastInk) {
+        leastInk = ink;
+        cut = x;
+      }
+    }
     cctx.putImageData(img, pad, pad);
+    cctx.fillStyle = "#ffffff";
+    cctx.fillRect(pad, pad, cut, img.height);
 
     await worker.setParameters({
       tessedit_pageseg_mode: psm,
@@ -949,21 +1086,23 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
   }
 
   // The bottom row can be cut off by the panel footer. Without most of the pill there are no whole digits.
-  if (pill.w / pill.h > FULL_PILL_RATIO * 1.25) return { value: 0, isCertain: false };
-  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.14));
-  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.10));
-  const x0 = Math.max(0, Math.round(pill.x1 - pill.h * 1.54));
+  if ((pill.bodyW || pill.w) / pill.h > FULL_PILL_RATIO * 1.25) return { value: 0, isCertain: false };
+  // The digits span about 28-74% of the pill's height. Hexagon rings can overlap the part above them.
+  const y0 = Math.max(0, Math.round(pill.y0 + pill.h * 0.22));
+  const y1 = Math.min(srcCanvas.height, Math.round(pill.y1 - pill.h * 0.18));
+  const x0 = Math.max(0, Math.round(pill.x1 - pill.h * 1.72));
 
   // Pass 1: digits + '%' together (anchored by '%', prevents dropping the trailing digit)
   const x1Full = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.h * 0.18));
-  const fullTxt = await ocrSlice(x0, x1Full, y0, y1, "0123456789%", "7");
-  let m = /(\d{3,4})%/.exec(fullTxt);
+  const fullTxt = await ocrSlice(x0, x1Full, y0, y1, "+0123456789%", "7");
+  // The '+' stays in the crop only when there are two digits. Allow it, or OCR reads it as a 1.
+  let m = /(\d{3,4})%/.exec(fullTxt) || /^\+(\d{2})%/.exec(fullTxt);
   const isWithPercent = Boolean(m);
 
   // Pass 2: digits-only slice (excluding '%') if '%' wasn't read cleanly
   if (!m) {
     const x1Digits = Math.min(srcCanvas.width, Math.round(pill.x1 - pill.h * 0.62));
-    const digTxt = (await ocrSlice(x0, x1Digits, y0, y1, "0123456789", "7")).replace(/\D+/g, "");
+    const digTxt = (await ocrSlice(x0, x1Digits, y0, y1, "+0123456789", "7")).replace(/\D+/g, "");
     m = /(\d{2,4})/.exec(digTxt);
   }
 
@@ -1206,7 +1345,7 @@ const CARD_PITCH = 1.6;
 
 /** A pill cut off at the top or bottom is wider for its height than a whole one. */
 function isPillCut(pill) {
-  return pill.w / pill.h > FULL_PILL_RATIO * 1.12;
+  return (pill.bodyW || pill.w) / pill.h > FULL_PILL_RATIO * 1.12;
 }
 
 /**
@@ -1321,7 +1460,8 @@ function inferShipmentRingLevel(ctx, imgW, imgH, pill, pillW) {
   const layout = { ringCenter: 0.95, ringRadius: 0.31 };
   const hexagon = {
     cx: pill.x1 - pillW * 0.885,
-    y1: Math.round(pill.y0 - pillW * (0.2 + layout.ringCenter)),
+    // The bottom edge is steadier: selected rows and hexagons blur the top one. A whole pill is 0.46 widths high.
+    y1: Math.round(pill.y1 - pillW * (0.66 + layout.ringCenter)),
     w: pillW,
   };
   return inferHighLevelFromHexRing(ctx, imgW, imgH, hexagon, layout);
@@ -1744,33 +1884,31 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
     }
   }
 
+  const label = await readPlanetName(srcCanvas, ctx, boxes, worker);
   const { name, total } = await readShipmentsHeader(srcCanvas, ctx, words, worker);
   if (!anchors.length) {
     const isResearchTitle = isResearchStation && findPhrases(words, ["RESEARCH", "STATION"]).length > 0;
     return buildScanResult(srcCanvas, file.name, includeDebug, {
-      planet: name || (isResearchTitle ? "Research Station" : null),
+      planet: label || (isResearchTitle ? "Research Station" : null),
       locationKey: name ? planetKey(name) : isResearchTitle ? "research-station" : null,
       total,
       artifacts: [],
     });
   }
 
-  // Rows are 0.62 title widths apart. Two visible rows with a missed one between them look like one tall row.
+  // Rows are 0.62 title widths apart, or 1.29x as far as the word ARTIFACT is wide. OCR box heights vary too
+  // much to measure by.
   const panel = findShipmentsHeader(words);
-  let rowStep;
-  if (anchors.length >= 2) {
-    const diffs = [];
-    for (let i = 0; i < anchors.length - 1; i++) {
-      diffs.push(anchors[i + 1].box.y0 - anchors[i].box.y0);
-    }
-    rowStep = median(diffs);
-    if (panel) rowStep /= Math.max(1, Math.round(rowStep / (panel.unit * 0.62)));
-  } else {
-    // Rows are 1.29x as far apart as the word ARTIFACT is wide. OCR box heights vary too much to measure by.
-    const { box, splitRowStep } = anchors[0];
+  const estimates = anchors.map(({ box, splitRowStep }) => {
     const word = box.words.find((w) => /^ARTIFACT$/i.test(w.text));
-    rowStep = panel ? panel.unit * 0.62 : splitRowStep || (word ? (word.x1 - word.x0) * 1.29 : box.h * 5.2);
-  }
+    return splitRowStep || (word ? (word.x1 - word.x0) * 1.29 : box.h * 5.2);
+  });
+  let rowStep = panel ? panel.unit * 0.62 : median(estimates);
+  // Measure the real spacing, ignoring rows OCR missed and the gap above the transport's own shipments.
+  const diffs = anchors.slice(1)
+    .map(({ box }, i) => box.y0 - anchors[i].box.y0)
+    .filter((diff) => diff <= rowStep * 1.5);
+  if (diffs.length) rowStep = median(diffs);
 
   const pillW = panel ? panel.unit * 0.508 : rowStep * 0.82;
   const detections = [];
@@ -1827,6 +1965,8 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
     let boostPct = 0;
     let boostIsCertain = false;
     const pillBox = findGreenBoostPill(ctx, srcCanvas.width, srcCanvas.height, anchor, rowStep);
+    // Pixels of a Shield hexagon can widen the box, so do not judge whether the pill is cut by its full width.
+    if (pillBox) pillBox.bodyW = Math.min(pillBox.w, pillW * 0.95);
     let boostBox = pillBox;
 
     if (pillBox) {
@@ -1902,7 +2042,7 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
   }
 
   return buildScanResult(srcCanvas, file.name, includeDebug, {
-    planet: name || "Shipments (planet name not read)",
+    planet: label || "Shipments (planet name not read)",
     locationKey: name ? planetKey(name) : null,
     total,
     artifacts: detections,
@@ -1982,6 +2122,8 @@ function compareArtifacts(a, b) {
     || b.boost_pct - a.boost_pct;
 }
 
+const MAX_BOOST_SPREAD = 20; // percentage points between the lowest and highest boost in a row
+
 function groupBoosts(items) {
   const groups = [];
   for (const item of [...items].sort(compareArtifacts)) {
@@ -1989,7 +2131,8 @@ function groupBoosts(items) {
     if (group && group.level === item.level && group.type === item.type
         && (group.qs_polarity || "") === (item.qs_polarity || "")
         && (group.qs_tech || "") === (item.qs_tech || "")
-        && group.boost_pct * 5 <= item.boost_pct * 6) {
+        && Boolean(group.boost_pct) === Boolean(item.boost_pct) // 0 means no boost was read
+        && group.boost_pct - item.boost_pct <= MAX_BOOST_SPREAD) {
       group.minBoost = item.boost_pct;
       group.qty += item.qty;
     } else {
@@ -2140,11 +2283,15 @@ export function describeLookingFor(lookingFor) {
   return names.length ? names.join(", ") + formatWantedLimits(lookingFor) : "";
 }
 
+// Em space + three-per-em space, close to the 1.375em width of a Discord emoji. Keeps the columns lined
+// up on rows without a QS tech or polarity, where a symbol could be mistaken for a polarity square.
+const EMPTY_EMOJI = "\u2003\u2004";
+
 function formatServerArtifact(type, tech, polarity) {
   return [TYPE_EMOJI[type] || `**${type}**`,
-    tech && formatTech(tech, true, true),
-    POLARITY_EMOJI[polarity],
-  ].filter(Boolean).join(" ");
+    tech ? formatTech(tech, true, true) : EMPTY_EMOJI,
+    POLARITY_EMOJI[polarity] || EMPTY_EMOJI,
+  ].join(" ");
 }
 
 function formatWtbLines(lookingFor, style, serverTechEmojis) {
@@ -2155,7 +2302,7 @@ function formatWtbLines(lookingFor, style, serverTechEmojis) {
     if (serverTechEmojis) {
       return [
         `**WTB**${limits}`,
-        ...types.map((type) => `• ${formatServerArtifact(type)}`),
+        ...types.map((type) => `• ${TYPE_EMOJI[type]} **Any ${type}**`),
         ...boosts.map((b) => `• ${formatServerArtifact(b.type, b.tech, b.polarity)}`),
       ];
     }

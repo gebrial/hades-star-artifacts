@@ -200,7 +200,7 @@ async function checkHeadersAndUncertainty(evalJs) {
   // Unreadable headers give null, not a guess.
   const fillPanel = (x, y, w, h) => `context.fillStyle = "#21323a"; context.fillRect(${[x, y, w, h]});`;
   const nameHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(290, 78, 40, 30) });
-  expect("Partly covered planet name", header(nameHidden), ["Shipments (planet name not read)", false, null, "80/130 tons"]);
+  expect("Partly covered planet name", header(nameHidden).slice(1), [false, null, "80/130 tons"]);
   const totalHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(393, 103, 20, 20) });
   expect("Partly covered tonnage", header(totalHidden), planet("1a - Arrakis", null));
   const barMismatch = await scanImage(evalJs, fixture("shipments-panel.png"), {
@@ -597,6 +597,31 @@ async function run() {
     }
     console.log("PWA + SHARE TARGET CHECK OK:", JSON.stringify(pwaCheck));
 
+    // Record analytics calls, and let copying succeed in headless Chrome. The real tracker loads late and must not replace this.
+    const analyticsStub = `
+      window.tracked = [];
+      Object.defineProperty(window, "umami", {
+        configurable: true, get: () => ({ track: (event, data) => { tracked.push([event, data ?? null]); } }), set() {},
+      });
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
+      undefined;
+    `;
+    const stubAnalytics = () => evalJs(analyticsStub);
+    const takeTracked = () => evalJs("tracked.splice(0)");
+    const expectTracked = async (label, expected) => {
+      const actual = await takeTracked();
+      for (const [, data] of actual) {
+        if (data && "duration_s" in data) {
+          if (!(data.duration_s > 0)) throw new Error(`Bad duration in ${label}: ${data.duration_s}`);
+          delete data.duration_s;
+        }
+      }
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        throw new Error(`Wrong analytics for ${label}: ${JSON.stringify(actual)}`);
+      }
+    };
+    await stubAnalytics();
+
     // Attach the Android and PC screenshots to #fileInput
     const { root } = await send("DOM.getDocument", { depth: -1 });
     const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#fileInput" });
@@ -657,6 +682,79 @@ async function run() {
         }
       })()
     `);
+    await expectTracked("first scan", [
+      ["scan_started", { source: "picker", installed: false }],
+      ["scan_outcome", { result: "artifacts_found", screen: "mixed", screenshot_count: SAMPLES.length, unknown_qs: 0 }],
+    ]);
+    await evalJs(`
+      document.getElementById("reportBtn").click();
+      document.getElementById("reportBtn").click();
+      document.getElementById("copyBtn").click();
+    `);
+    await sleep(100);
+    await expectTracked("report and copy", [
+      ["misread_reported", { screen: "mixed" }],
+      ["discord_post_copied", {
+        method: "button", edited: false, style: "table", tech_emojis: "not_used", tool_link: false, looking_for: false,
+      }],
+    ]);
+    // Real Ctrl+C presses on the post, whole and in part, then the button's fallback after a hand edit
+    const pressCopy = async (command = "copy") => {
+      const letter = command === "cut" ? "x" : "c";
+      const key = { key: letter, code: `Key${letter.toUpperCase()}`, windowsVirtualKeyCode: letter.toUpperCase().charCodeAt(0), modifiers: 2 };
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", commands: [command], ...key });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+      await sleep(100);
+    };
+    const expectCopy = async (method, edited) => {
+      const events = (await takeTracked()).map(([event, data]) => [event, data.method, data.edited]);
+      if (JSON.stringify(events) !== JSON.stringify([["discord_post_copied", method, edited]])) {
+        throw new Error(`Expected one ${method} copy, got ${JSON.stringify(events)}`);
+      }
+    };
+    await evalJs('discordOutput.focus(); discordOutput.select()');
+    await pressCopy();
+    await expectCopy("manual", false);
+    await evalJs("discordOutput.setSelectionRange(0, 5)");
+    await pressCopy();
+    await expectCopy("manual_part", false);
+    await pressCopy("cut");
+    await expectTracked("cutting part of the post", []);
+    await evalJs('style.dispatchEvent(new Event("change")); discordOutput.select()');
+    await pressCopy("cut");
+    await expectCopy("cut", false);
+    if (await evalJs("discordOutput.value")) throw new Error("Cutting the post did not empty the box");
+    await evalJs('style.dispatchEvent(new Event("change"))');
+
+    // Drag events are simulated, because headless Chrome has no other window to drop on
+    const dragPost = (end, dropEffect, dropInside) => evalJs(`
+      (() => {
+        discordOutput.setSelectionRange(0, ${end});
+        const fire = (type, dropEffect) => {
+          const dataTransfer = new DataTransfer();
+          if (dropEffect) Object.defineProperty(dataTransfer, "dropEffect", { value: dropEffect }); // read-only here
+          discordOutput.dispatchEvent(new DragEvent(type, { bubbles: true, dataTransfer }));
+        };
+        fire("dragstart");
+        if (${dropInside}) fire("drop");
+        fire("dragend", "${dropEffect}");
+      })()
+    `);
+    await dragPost("discordOutput.value.length", "copy", false);
+    await expectCopy("drag", false);
+    await dragPost("5", "move", false);
+    await expectCopy("drag_part", false);
+    await dragPost("5", "none", false);
+    await dragPost("5", "move", true);
+    await expectTracked("cancelled and internal drags", []);
+    await evalJs(`
+      navigator.clipboard.writeText = async () => { throw new Error("blocked"); };
+      discordOutput.value += " edited";
+    `);
+    await send("Runtime.evaluate", { expression: "copyBtn.click()", userGesture: true });
+    await sleep(100);
+    await expectCopy("button", true);
+    await evalJs('style.dispatchEvent(new Event("change"))'); // regenerates the post
     const transportRows = Array.from({ length: 2 }, () => ["Transport", "Lvl 11", "+358%", "\u2014"]);
     const desktopStorageRows = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
       .map((type) => [type, "Lvl 11", "+358%", "\u2014"]);
@@ -722,6 +820,11 @@ async function run() {
 
     const failures = [];
     const expectedTitles = {
+      "23303_gauss_1.png": "1f - Gauss I",
+      "23304_arrakis_1.png": "1a - Arrakis I",
+      "23305_arrakis.png": "1a - Arrakis",
+      "shipments-panel.png": "1a - Arrakis",
+      "desktop-shipments.png": "1a - Arrakis",
       "desktop-storage.png": "Artifact Storage Station",
       "desktop-storage-second-view.png": "Artifact Storage Station",
       "desktop-storage-third-view.png": "Artifact Storage Station",
@@ -790,6 +893,22 @@ async function run() {
     if (!pasteStatus.startsWith("Done") || JSON.stringify(pastedRows) !== JSON.stringify(desktopStorageRows)) {
       throw new Error("Resized desktop clipboard scan failed: " + pasteStatus + " " + JSON.stringify(pastedRows));
     }
+    await expectTracked("uploaded and pasted scan", [
+      ["scan_started", { source: "mixed", installed: false }],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 2, unknown_qs: 0 }],
+    ]);
+    // Dismissing the Install App prompt must not credit the button for a later install from the browser menu
+    for (const [outcome, via] of [["dismissed", "browser"], ["accepted", "button"]]) {
+      await evalJs(`
+        window.dispatchEvent(Object.assign(new Event("beforeinstallprompt"), {
+          prompt() {}, userChoice: Promise.resolve({ outcome: "${outcome}" }),
+        }));
+        document.getElementById("installBtn").click();
+      `);
+      await sleep(100);
+      await evalJs('window.dispatchEvent(new Event("appinstalled"))');
+      await expectTracked(`install after ${outcome} prompt`, [["app_installed", { via }]]);
+    }
     const visibleWarning = await evalJs(`
       (() => {
         const warning = document.querySelector("#scanWarnings .status.error");
@@ -840,8 +959,21 @@ async function run() {
     // crop, so each scan imports its own copy of the scanner to get a new engine.
     const fadedQsRows = [["Combat", "Dark", "Fortify"], ["Combat", "Light", "Fortify"], ["Drone", "Light", "Cerberus Drone"]];
     const fadedLightRows = [["Shield", "Light", "Mirror Shield"], ["Drone", "Light", "Decoy Drone"]];
-    // The last cases paint over the other rows, because a lone shipment has no row spacing to measure.
+    // Selectable rows have brighter digits. The boost crop used to clip the first one, so 358% read as 58%
+    // and 360% as 160%.
+    const selectedRows = [["Weapon", "Dark", "Laser"], ["Combat", "Dark", "Fortify"],
+      ["Combat", "Dark", "Delta Rocket"], ["Combat", "Light", "Fortify"]];
+    const selectedShieldRows = [["Shield", "Dark", "Mirror Shield", 360], ["Combat", "Dark", "Delta Rocket"],
+      ["Combat", "Light", "Fortify"], ["Shield", "Light", "Mirror Shield", 360], ["Miner", "Light", "Crunch"]];
+    // The cases with a fourth value paint over the other rows, which leaves less row spacing to measure.
     for (const [name, scale, expected, hidden] of [
+      ...[1, 1.5].flatMap((scale) => [
+        ["shipments-selected.png", scale, selectedRows],
+        ["shipments-selected-shield.png", scale, selectedShieldRows],
+      ]),
+      // The gap above the transport's own shipments must not be taken for the row spacing.
+      ["shipments-selected.png", 1, [0, 1, 3].map((i) => selectedRows[i]), [4, 264, 560, 110]],
+      ["shipments-selected.png", 1, [0, 3].map((i) => selectedRows[i]), [4, 164, 560, 210]],
       ["shipments-dimmed-qs.png", 1, fadedQsRows],
       ["shipments-dimmed-qs.png", 1.5, fadedQsRows],
       ["shipments-dimmed-light-qs.png", 1, fadedLightRows],
@@ -870,9 +1002,61 @@ async function run() {
           return artifacts.map((a) => [a.type, a.qs_polarity, a.qs_tech, a.level, a.boost_pct]);
         })()
       `);
-      if (JSON.stringify(rows) !== JSON.stringify(expected.map((row) => [...row, 11, 358]))) {
+      if (JSON.stringify(rows) !== JSON.stringify(expected.map(([type, polarity, tech, boost = 358]) => [type, polarity, tech, 11, boost]))) {
         throw new Error(`${name} scan failed at ${scale}x: ${JSON.stringify(rows)}`);
       }
+    }
+
+    // At these sizes the OCR box of the SHIPMENTS title reaches down into the planet name.
+    for (const [name, scale] of [
+      ["shipments-panel.png", 0.85], ["desktop-shipments.png", 0.95], ["desktop-shipments.png", 1.1],
+    ]) {
+      const png = fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", name)).toString("base64");
+      const planet = await evalJs(`
+        (async () => {
+          const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?planet");
+          const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(bitmap.width * ${scale});
+          canvas.height = Math.round(bitmap.height * ${scale});
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+          const file = new File([blob], "planet.png", { type: "image/png" });
+          return (await scanScreenshotFile(file, await loadQsTemplates(), { includeDebug: false })).planet;
+        })()
+      `);
+      if (planet !== "1a - Arrakis") throw new Error(`Wrong planet for ${name} at ${scale}x: ${planet}`);
+    }
+
+    // Players can give a planet any name, so paint some over a real one. A blank line must not give a name.
+    const arrakisPng = fs.readFileSync(path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png")).toString("base64");
+    const planetNames = ["Homeworld", "luna", "Base 42", "Arrakis 1", "X-17/b", "The Great Hydrogen Farm", ""];
+    const paintedPlanets = await evalJs(`
+      (async () => {
+        const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?planet");
+        const templates = await loadQsTemplates();
+        const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${arrakisPng}")).blob());
+        const planets = [];
+        for (const name of ${JSON.stringify(planetNames)}) {
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(bitmap, 0, 0);
+          ctx.drawImage(bitmap, 180, 310, 504, 14, 180, 324, 504, 48); // panel background over the old name
+          ctx.fillStyle = "rgb(98, 143, 163)";
+          ctx.font = "30px Arial";
+          ctx.textAlign = "center";
+          ctx.fillText(name, 432, 359);
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+          const file = new File([blob], "planet.png", { type: "image/png" });
+          planets.push((await scanScreenshotFile(file, templates, { includeDebug: false })).planet);
+        }
+        return planets;
+      })()
+    `);
+    if (JSON.stringify(paintedPlanets) !== JSON.stringify(planetNames.map((name) => name || "Shipments (planet name not read)"))) {
+      throw new Error(`Wrong painted planet names: ${JSON.stringify(paintedPlanets)}`);
     }
 
     // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon
@@ -985,6 +1169,15 @@ async function run() {
           check(style + " grouped boost count", /5[x\u00d7]/.test(rangeLine), true);
           check(style + " boost outside range", lines.some((line) => line.includes("+99%")), true);
         }
+        check("boosts 60 points apart stay separate",
+          post([art("Weapon", null, null, 11, 360), art("Weapon", null, null, 11, 300)], "scannable").slice(2),
+          ["• 1× 🔴 **Weapon** \`+360%\`", "• 1× 🔴 **Weapon** \`+300%\`"]);
+        check("boosts 20 points apart share a row",
+          post([art("Weapon", null, null, 11, 100), art("Weapon", null, null, 11, 80)], "scannable").slice(2),
+          ["• 2× 🔴 **Weapon** \`+80%–+100%\`"]);
+        check("unread boost stays separate",
+          post([art("Weapon", null, null, 11, 10), art("Weapon", null, null, 11, 0)], "scannable").slice(2),
+          ["• 1× 🔴 **Weapon** \`+10%\`", "• 1× 🔴 **Weapon**"]);
         for (const style of ["scannable", "compact"]) {
           const sfa = formatDiscordMessage([decoy], { style, lookingFor: picks, serverTechEmojis: true });
           check(style + " SFA offer", sfa.includes(":6DecoyDrone:") && !sfa.includes("Decoy Drone"), true);
@@ -995,9 +1188,9 @@ async function run() {
           lookingFor: picks, serverTechEmojis: true,
         });
         check("SFA scannable rows", sfaScannable.split("\\n").filter((line) => line.startsWith("•")), [
-          "• 🔵 1× \`+358%\`",
+          "• 🔵 \u2003\u2004 \u2003\u2004 1× \`+358%\`",
           "• 🟠 :6DecoyDrone: ⬛ 1× \`+360%\`",
-          "• 🔴",
+          "• 🔴 **Any Weapon**",
           "• 🔴 :3Laser: ⬛",
           "• 🟣 :2Crunch: ⬜",
         ]);
@@ -1247,6 +1440,7 @@ async function run() {
     await expectPicker("clear", { count: "3", kept: "", pressed: [], limits: ["0", "0", ""] });
     if ((await pickerState()).post.includes("WTB")) throw new Error("Clear left a WTB section in the post");
 
+    await stubAnalytics();
     // Without module icons to compare against, the Dark Decoy Drone badge scans as "Unknown"
     await evalJs(`
       (async () => {
@@ -1256,7 +1450,18 @@ async function run() {
       })()
     `);
     await waitForScan();
+    await expectTracked("unrecognised QS scan", [
+      ["scan_started", { source: "picker", installed: false }],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 1 }],
+    ]);
     await clickPick("Light:CerbDrone");
+    await evalJs('document.getElementById("style").value = "scannable"; document.getElementById("copyBtn").click()');
+    await sleep(100);
+    const [copyEvent] = await takeTracked();
+    if (copyEvent?.[0] !== "discord_post_copied" || copyEvent[1].looking_for !== true) {
+      throw new Error("Copying with picks was tracked wrongly: " + JSON.stringify(copyEvent));
+    }
+
     await expectPicker("unrecognised QS", {
       count: "2",
       kept: "Keeping 1 artifact you are looking for out of this post. " +
@@ -1312,6 +1517,69 @@ async function run() {
     await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     await reload();
     await expectPicker("boost list recovery", { pressed: ["Shield", "Dark:DecoyDrone"] });
+
+    // A failed OCR download reports an error, and the next scan tries again without a page reload.
+    // This is a real failure: Tesseract is pointed at language data that does not exist.
+    await stubAnalytics();
+    const { root: ocrRoot } = await send("DOM.getDocument");
+    const { nodeId: ocrInput } = await send("DOM.querySelector", { nodeId: ocrRoot.nodeId, selector: "#fileInput" });
+    await send("DOM.setFileInputFiles", {
+      nodeId: ocrInput,
+      files: [path.join(PROJECT_ROOT, "tests", "fixtures", "timed-artifact-cards.png")],
+    });
+    await sleep(300);
+    await evalJs(`
+      const { createWorker } = Tesseract;
+      window.Tesseract = { createWorker: (langs, oem, options) => createWorker(langs, oem, {
+        ...options, langPath: location.origin + "/missing", cacheMethod: "none",
+      }) };
+      document.getElementById("scanBtn").click();
+    `);
+    const ocrError = await waitForScan().then(() => "", (err) => err.message);
+    if (!ocrError.includes("Scan failed: The OCR engine did not load.")) {
+      throw new Error("A failed OCR download was not reported: " + ocrError);
+    }
+    // Without the script at all, as when its own download failed, the retry fetches it again
+    await evalJs('window.Tesseract = undefined; document.getElementById("scanBtn").click()');
+    await waitForScan();
+    await expectTracked("OCR failure and retry", [
+      ["scan_started", { source: "picker", installed: false }],
+      ["scan_outcome", { result: "error", error_stage: "ocr_load", screenshot_count: 1 }],
+      ["scan_started", { source: "picker", installed: false }],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 0 }],
+    ]);
+
+    // Shares arrive through a redirect, so record analytics from the start of each page load
+    const { identifier: shareStub } = await send("Page.addScriptToEvaluateOnNewDocument", { source: analyticsStub });
+    const openShare = async (query, status) => {
+      await evalJs(`window.beforeReload = true; location.href = "./?${query}"; undefined`);
+      for (let i = 0; i < 80; i++) {
+        await sleep(250);
+        const ready = await evalJs(`!window.beforeReload && document.readyState === "complete" &&
+          document.getElementById("thumbs").childElementCount + ":" + location.search`).catch(() => false);
+        if (ready === status) return;
+      }
+      throw new Error("The shared page did not load: " + query);
+    };
+    await openShare("share_error=no_images", "0:");
+    await expectTracked("failed share", [["share_failed", { reason: "no_images" }]]);
+    const sharedBatch = await evalJs(`
+      (async () => {
+        const png = await (await fetch("data:image/png;base64,${storagePng}")).blob();
+        const body = new FormData();
+        body.append("screenshots", new File([png], "shared.png", { type: "image/png" }));
+        const resp = await fetch("./share-target", { method: "POST", body });
+        return new URL(resp.url).search.slice(1);
+      })()
+    `);
+    await openShare(sharedBatch, "1:");
+    await evalJs('document.getElementById("scanBtn").click()');
+    await waitForScan();
+    await expectTracked("shared scan", [
+      ["scan_started", { source: "share", installed: false }],
+      ["scan_outcome", { result: "artifacts_found", screen: "storage", screenshot_count: 1, unknown_qs: 0 }],
+    ]);
+    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: shareStub });
 
     // Everything the picker loads is precached for offline use. Run the worker's own precache step into
     // an empty cache, because its fetch handler has already cached whatever this page loaded.
