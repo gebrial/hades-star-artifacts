@@ -9,8 +9,16 @@
  */
 
 const ARTIFACT_TYPES = "MINER|COMBAT|DRONE|SHIELD|WEAPON|TRADE|SUPPORT|TRANSPORT";
-const ARTIFACT_TYPE_RE = new RegExp(`\\b(${ARTIFACT_TYPES})\\s*ARTIFACT\\b`, "i");
-const SPLIT_ARTIFACT_TYPE_RE = new RegExp(`^(${ARTIFACT_TYPES})$`, "i");
+const ARTIFACT_TYPE_NAMES = ARTIFACT_TYPES.split("|");
+// A thin debug outline can cover or replace the first letter of the type word, so accept any
+// one leading character before the rest of the type name (WEAPON, EAPON or JOMBAT).
+const ARTIFACT_TYPE_PATTERN = ARTIFACT_TYPE_NAMES.map((t) => `\\w?${t.slice(1)}`).join("|");
+const ARTIFACT_TYPE_RE = new RegExp(`\\b(${ARTIFACT_TYPE_PATTERN})\\s*ARTIFACT\\b`, "i");
+const SPLIT_ARTIFACT_TYPE_RE = new RegExp(`^(${ARTIFACT_TYPE_PATTERN})$`, "i");
+function canonicalArtifactType(word) {
+  const upper = (word || "").toUpperCase();
+  return ARTIFACT_TYPE_NAMES.find((type) => upper === type || upper.endsWith(type.slice(1))) || null;
+}
 const LEVEL_RE = /L[E3][VW][E3][LI1]\s*(\d{1,2})/i;
 const BOOST_RE = /(\d{2,4})\s*%/;
 // No artifact in the game has a boost above this, so a higher reading is an OCR error.
@@ -331,17 +339,39 @@ function tightenBadgeBox(ctx, imgW, imgH, sx0, sy0, sx1, sy1) {
     }
   }
 
-  // 3. Check Dark QS badge (black rounded square darker than panel)
+  // 3. Check Dark QS badge (black rounded square darker than panel). Selected rows are drawn brighter,
+  // so measure darkness against the surrounding panel and follow the largest dark area.
+  const darkMask = new Uint8Array(sw * sh);
+  const darkCutoff = percentile(gray, 50) * 0.7;
+  for (let i = 0; i < darkMask.length; i++) {
+    if (gray[i] <= darkCutoff) darkMask[i] = 1;
+  }
   let dCount = 0, dx0 = sw, dy0 = sh, dx1 = -1, dy1 = -1;
-  for (let y = 0; y < sh; y++) {
-    for (let x = 0; x < sw; x++) {
-      if (gray[y * sw + x] <= 22) {
-        dCount++;
-        if (x < dx0) dx0 = x;
-        if (x > dx1) dx1 = x;
-        if (y < dy0) dy0 = y;
-        if (y > dy1) dy1 = y;
+  for (let start = 0; start < darkMask.length; start++) {
+    if (!darkMask[start]) continue;
+    darkMask[start] = 0;
+    const stack = [start];
+    let count = 0, bx0 = sw, by0 = sh, bx1 = -1, by1 = -1;
+    while (stack.length) {
+      const i = stack.pop();
+      const x = i % sw;
+      const y = (i - x) / sw;
+      count++;
+      if (x < bx0) bx0 = x;
+      if (x > bx1) bx1 = x;
+      if (y < by0) by0 = y;
+      if (y > by1) by1 = y;
+      const neighbours = [x > 0 ? i - 1 : -1, x < sw - 1 ? i + 1 : -1, i - sw, i + sw];
+      for (const n of neighbours) {
+        if (n >= 0 && n < darkMask.length && darkMask[n]) {
+          darkMask[n] = 0;
+          stack.push(n);
+        }
       }
+    }
+    if (count > dCount) {
+      dCount = count;
+      [dx0, dy0, dx1, dy1] = [bx0, by0, bx1, by1];
     }
   }
   if (dCount >= sw * sh * 0.12) {
@@ -694,7 +724,7 @@ function findShipmentAnchors(boxes, includeSplit = false) {
         splitRowStep = (label.y0 - box.y0) * 5.3;
       }
     }
-    if (match) anchors.push({ box: tightenToMatch(box, ARTIFACT_TYPE_RE), type: capitalize(match[1]), splitRowStep });
+    if (match) anchors.push({ box: tightenToMatch(box, ARTIFACT_TYPE_RE), type: capitalize(canonicalArtifactType(match[1]) || match[1]), splitRowStep });
   }
   return anchors.sort((a, b) => a.box.y0 - b.box.y0);
 }
@@ -834,18 +864,10 @@ async function readBoostFromPill(srcCanvas, pill, worker) {
   return val <= MAX_BOOST_PCT ? val : 0;
 }
 
-async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
-  // Crop the full 'LEVEL N' line right under '<TYPE> ARTIFACT'
-  const x0 = Math.max(0, Math.round(anchor.x0 - 4));
-  const y0 = Math.max(0, Math.round(anchor.y0 + rowStep * 0.13));
-  const x1 = Math.min(srcCanvas.width, Math.round(anchor.x0 + rowStep * 0.85));
-  // Stop above the '<N> tons' line: even its top edge makes the single-line OCR return nothing.
-  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y0 + rowStep * 0.32));
+function renderContrastTextCrop(srcCanvas, x0, y0, x1, y1, scale = 2.5) {
   const cw = x1 - x0;
   const ch = y1 - y0;
-  if (cw < 10 || ch < 6) return 0;
-
-  const scale = 2.5;
+  if (cw < 10 || ch < 6) return null;
   const pad = 20;
   const crop = document.createElement("canvas");
   crop.width = Math.round(cw * scale) + pad * 2;
@@ -861,18 +883,48 @@ async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
   const img = cctx.getImageData(pad, pad, sw, sh);
   const d = img.data;
   const grays = new Float32Array(sw * sh);
+  const masked = new Uint8Array(sw * sh);
+  const samples = [];
   for (let i = 0, p = 0; i < grays.length; i++, p += 4) {
-    grays[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+    const r = d[p], g = d[p + 1], b = d[p + 2];
+    // Bright green, yellow and magenta debug outlines are drawn over screenshots; ignore
+    // them so they do not become a dark bar through the text in the contrast crop.
+    const debugOutline = (r > 45 && g > 40 && r - b > 20 && g - b > 15 && Math.abs(r - g) < 45) ||
+      (r > 55 && b > 45 && r - g > 25 && b - g > 20) ||
+      (g > 50 && g - r > 25 && g - b > 5);
+    if (debugOutline) {
+      masked[i] = 1;
+      continue;
+    }
+    grays[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    samples.push(grays[i]);
   }
-  const lo = Math.max(26, percentile(grays, 35) + 6);
-  const hi = Math.max(lo + 25, percentile(grays, 98));
+  const sampleGray = samples.length ? samples : grays;
+  const lo = Math.max(26, percentile(sampleGray, 35) + 6);
+  const hi = Math.max(lo + 25, percentile(sampleGray, 98));
   for (let i = 0, p = 0; i < grays.length; i++, p += 4) {
-    let v = 255 - ((grays[i] - lo) * 255) / (hi - lo);
-    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    let v = 255;
+    if (!masked[i]) {
+      v = 255 - ((grays[i] - lo) * 255) / (hi - lo);
+      v = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
     d[p] = d[p + 1] = d[p + 2] = v;
     d[p + 3] = 255;
   }
   cctx.putImageData(img, pad, pad);
+  return crop;
+}
+
+async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
+  // Crop the full 'LEVEL N' line right under '<TYPE> ARTIFACT'
+  // Anchor.x0 is the first OCR letter, which can miss a letter covered by a border line.
+  const x0 = Math.max(0, Math.round(anchor.x0 - rowStep * 0.2));
+  const y0 = Math.max(0, Math.round(anchor.y0 + rowStep * 0.13));
+  const x1 = Math.min(srcCanvas.width, Math.round(anchor.x0 + rowStep * 0.85));
+  // Stop above the '<N> tons' line: even its top edge makes the single-line OCR return nothing.
+  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y0 + rowStep * 0.32));
+  const crop = renderContrastTextCrop(srcCanvas, x0, y0, x1, y1);
+  if (!crop) return 0;
 
   await worker.setParameters({
     tessedit_pageseg_mode: "7",
@@ -884,8 +936,9 @@ async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
     tessedit_char_whitelist: "",
   });
   const txt = (res?.data?.text || "").trim().toUpperCase();
-  // Match 'LEVEL <num>' allowing Tesseract to misread '1' as 'I'/'L' or '0' as 'O' after LEVEL
-  const afterLevel = /L[E3][VW][E3][LI1]\s*([0-9ILO]{1,2})/i.exec(txt);
+  // Match 'LEVEL <num>' allowing Tesseract to misread '1' as 'I'/'L' or '0' as 'O' after LEVEL.
+  // A thin border line can cover the first L, so allow it to be missing too.
+  const afterLevel = /L?[E3][VW][E3][LI1]\s*([0-9ILO]{1,2})/i.exec(txt);
   if (afterLevel) {
     const fixed = afterLevel[1].replace(/[IL]/g, "1").replace(/O/g, "0");
     const lvl = parseInt(fixed, 10);
@@ -898,11 +951,36 @@ async function readLevelFromCrop(srcCanvas, anchor, rowStep, worker) {
   }
   // Fallback: strip 'LEVEL' prefix and map remaining I/L/O
   const tail = txt.replace(/^.*?L[E3][VW][E3][LI1]\s*/, "").replace(/[^0-9ILO]/g, "");
-  if (tail) {
+  if (tail && /\d/.test(tail)) {
     const lvl = parseInt(tail.replace(/[IL]/g, "1").replace(/O/g, "0"), 10);
     if (lvl >= 1 && lvl <= 12) return lvl;
   }
   return 0;
+}
+
+async function readTonsFromCrop(srcCanvas, anchor, rowStep, worker) {
+  // Crop the '<N> tons' line below the level so its weight can still settle the level when
+  // full-page OCR joins it to a hexagon or a debug outline.
+  const x0 = Math.max(0, Math.round(anchor.x0 - rowStep * 0.2));
+  const y0 = Math.max(0, Math.round(anchor.y0 + rowStep * 0.3));
+  const x1 = Math.min(srcCanvas.width, Math.round(anchor.x0 + rowStep * 0.95));
+  const y1 = Math.min(srcCanvas.height, Math.round(anchor.y0 + rowStep * 0.6));
+  const crop = renderContrastTextCrop(srcCanvas, x0, y0, x1, y1);
+  if (!crop) return 0;
+
+  await worker.setParameters({
+    tessedit_pageseg_mode: "7",
+    tessedit_char_whitelist: "0123456789tonsTSO ",
+  });
+  const res = await worker.recognize(crop);
+  await worker.setParameters({
+    tessedit_pageseg_mode: "3",
+    tessedit_char_whitelist: "",
+  });
+  const txt = (res?.data?.text || "").trim();
+  const m = /\b([0-9O]{1,3})\s*tons?\b/i.exec(txt);
+  if (!m) return 0;
+  return parseInt(m[1].replace(/O/gi, "0"), 10);
 }
 
 function rgbToHueDeg(r, g, b) {
@@ -1325,7 +1403,11 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     }
   }
 
-  if (!anchors.some(({ box }) => ARTIFACT_TYPE_RE.test(box.text)) && !isResearchStation) {
+  // A debug-annotated screenshot carries box labels like "Weapon L11 +358%". Full-page OCR can
+  // still miss a row whose first letter is under a debug border, so try sparse text there too.
+  const hasDebugOverlay = boxes.some((b) => /L\d{1,2}\s*\+\d{1,3}\s*%/i.test(b.text));
+  const hasTypeAnchor = anchors.some(({ box }) => ARTIFACT_TYPE_RE.test(box.text));
+  if ((!hasTypeAnchor || hasDebugOverlay) && !isResearchStation) {
     // Sparse text mode reads stacked labels without joining them to nearby map graphics.
     const scale = Math.max(1, Math.min(2, 3200 / Math.max(ocrCanvas.width, ocrCanvas.height)));
     const scaled = document.createElement("canvas");
@@ -1336,7 +1418,7 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     try {
       const sparseBoxes = extractOcrBoxes(await worker.recognize(scaled), scale);
       const sparseAnchors = findShipmentAnchors(sparseBoxes, true);
-      if (sparseAnchors.length >= anchors.length && sparseAnchors.length) {
+      if (sparseAnchors.length && (sparseAnchors.length > anchors.length || !hasTypeAnchor)) {
         boxes = sparseBoxes;
         anchors = sparseAnchors;
       }
@@ -1417,6 +1499,9 @@ export async function scanScreenshotFile(file, templates, { includeDebug = true,
     if (tonsCands.length) {
       const tm = TONS_RE.exec(tonsCands[0].text);
       if (tm) tons = parseInt(tm[1], 10);
+    }
+    if (!tons) {
+      tons = await readTonsFromCrop(srcCanvas, anchor, rowStep, worker);
     }
     level = resolveShipmentLevel(level, tons);
 

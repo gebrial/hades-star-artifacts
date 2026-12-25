@@ -547,11 +547,15 @@ async function run() {
       ["Combat", "Dark", "Delta Rocket"], ["Combat", "Light", "Fortify"]];
     const selectedShieldRows = [["Shield", "Dark", "Mirror Shield", 360], ["Combat", "Dark", "Delta Rocket"],
       ["Combat", "Light", "Fortify"], ["Shield", "Light", "Mirror Shield", 360], ["Miner", "Light", "Crunch"]];
+    // A saved debug image has green/yellow/magenta outlines over a brighter selected row: the outline
+    // cuts the first letter of COMBAT and LEVEL, and the selected row's Dark badge is lighter grey.
+    const annotatedRows = [["Weapon", "Dark", "Laser"], ["Combat", "Dark", "Fortify"]];
     // The cases with a fourth value paint over the other rows, which leaves less row spacing to measure.
     for (const [name, scale, expected, hidden] of [
       ...[1, 1.5].flatMap((scale) => [
         ["shipments-selected.png", scale, selectedRows],
         ["shipments-selected-shield.png", scale, selectedShieldRows],
+        ["shipments-annotated.png", scale, annotatedRows],
       ]),
       // The gap above the transport's own shipments must not be taken for the row spacing.
       ["shipments-selected.png", 1, [0, 1, 3].map((i) => selectedRows[i]), [4, 264, 560, 110]],
