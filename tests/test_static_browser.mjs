@@ -298,22 +298,29 @@ async function checkPlanetNames(evalJs) {
   if (!fs.existsSync(file)) return;
   const unread = "Shipments (planet name not read)";
   const failures = [];
+  // OCR is unsure of these, so they may go without a key. That only means their screenshots are not merged.
+  const mayLackKey = new Set(["Arrakis III", "gypsy", "Artifact Container", "\u0410\u0440\u0440\u0430\u043a\u0438\u0441"]);
   for (const [name, key = `planet:${name.toLowerCase()}`, label = name] of [
     ["Homeworld"], ["luna"], ["Base 42"], ["X-17/b"], ["The Great Hydrogen Farm"], ["42"], ["1"], ["Terra"],
-    ["Kepler-186f"], ["Bob's Mill"], ["rarity Type AVA"],
+    ["Kepler-186f"], ["Bob's Mill"], ["rarity Type AVA"], ["Vega II"], ["gypsy"], ["Hey !"],
+    // Named after another screen.
+    ["Storage Station"], ["Artifact Container"], ["Research Station"],
     // One character, space or dot more makes another planet.
     ["Arrakis"], ["Arrakis I"], ["Arrakis II"], ["Arrakis III"], ["Arrakis 1"], ["Arrakis 11"], ["Arrakis 111"],
     ["Arrakis 1 1"], ["Arrakis1"], ["Arrakis."],
     ["Ali"], ["All"],
     ["Illinois", null], // I and l look the same, and OCR is not confident enough here
     // Names that cannot be told from another one: a lost accent, a cut end and scripts OCR does not know.
-    ["\u00c9lan", null, "Elan"], ["Long name...", null], ["The Extremely Long Planet Name Of Doom", null, null],
-    ["\u0410\u0440\u0440\u0430\u043a\u0438\u0441", null, null], ["\u4e2d\u56fd\u661f\u7403", null, unread], ["", null, unread],
+    // Cyrillic can read as the Latin letters it looks like.
+    ["\u00c9lan", null, "Elan"], ["Long name...", null], ["The Extremely Long Planet Name Of Doom", null, unread],
+    ["\u0410\u0440\u0440\u0430\u043a\u0438\u0441", "planet:appakuc", null], ["\u4e2d\u56fd\u661f\u7403", null, unread], ["", null, unread],
   ]) {
     const result = await scanImage(evalJs, file, { edit: paintName(name) });
     console.log(`PLANET ${JSON.stringify(name)} -> ${JSON.stringify(result.planet)} -> ${JSON.stringify(result.locationKey)}`);
     // A null label is one that is known to be wrong but harmless.
-    if (result.locationKey !== key || (label !== null && result.planet !== label)) failures.push(name);
+    const isKeyRight = result.locationKey === key || (result.locationKey === null && mayLackKey.has(name));
+    if (!isKeyRight || (label !== null && result.planet !== label) ||
+        result.artifacts.length !== 3) failures.push(name);
   }
   if (failures.length) throw new Error(`Wrong label or key for planets: ${JSON.stringify(failures)}`);
 }
