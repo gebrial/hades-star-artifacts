@@ -174,6 +174,8 @@ const CASES = [
   ["placed: storage with room left", [1, 2].map(() => placedStorage(twelveMiners, 1, 2, { used: 8 })), 4, [/4 artifacts.*in row 1 of/]],
   ["placed: one artifact replaced", [placed("M9 C9 D9 S9 W9 M9", 0, 4), placed("M9 C9 W9 S9 W9 M9", 1, 6)], 6, [/read differently/]],
   ["placed: lists of different lengths", [placed(sixMiners, 0, 4), placed(tenMiners, 6, 10, { total: 48 })], 6, [/do not agree/]],
+  ["placed: carried artifacts keep their own place", [0, 1].map((firstRow) =>
+    ({ ...loadedStorage(storedRows.slice(firstRow, firstRow + 2).join(" "), 12, "S9"), scroll: { firstRow, rowCount: 3 } })), 13, [/carried.*no total/]],
   // A place that is one row off shows in the artifacts, or in the total.
   ["placed: one row off among different artifacts", [placed(longList, 0, 8), placed(longList, 5, 11, { off: 1 })], 11, [/do not agree/, /may be missing/]],
   ["placed: one row off among identical artifacts", [placed(nineMiners, 0, 6), placed(nineMiners + " M9", 3, 9, { off: 1, total: 72 }),

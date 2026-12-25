@@ -1024,9 +1024,14 @@ function readStorageScroll(ctx, imgW, imgH, grid, total) {
   return isInside && scroll.rowCount >= Math.ceil(total.used / 4) && scroll.rowCount <= Math.ceil(total.capacity / 4) ? scroll : null;
 }
 
-/** Where the visible Shipments are in the list. `rows` has {row, y, tons}, with y the top of the text. */
-function readShipmentsScroll(ctx, imgW, imgH, panel, rowStep, rows, total) {
-  if (!panel) return null;
+/** Where the visible Shipments are in the list. `rows` has {row, tons, pill}. */
+function readShipmentsScroll(ctx, imgW, imgH, panel, rows, total) {
+  // The texts jump up and down a little from row to row, but the boost pills do not.
+  const whole = rows.filter(({ pill }) => pill && !isPillCut(pill)).map(({ row, pill }) => ({ row, y: (pill.y0 + pill.y1) / 2 }));
+  if (!panel || !whole.length) return null;
+  const [first, last] = [whole[0], whole[whole.length - 1]];
+  const rowStep = last.row > first.row ? (last.y - first.y) / (last.row - first.row) : panel.unit * 0.62;
+  if (Math.abs(rowStep / panel.unit - 0.62) > 0.02) return null;
   const { cx, unit } = panel;
   const thumb = findScrollThumb(ctx, imgH, Math.round(cx + unit * 1.6), Math.min(imgW, Math.round(cx + unit * 1.9)));
   if (!thumb) return null;
@@ -1038,7 +1043,7 @@ function readShipmentsScroll(ctx, imgW, imgH, panel, rowStep, rows, total) {
   const footer = findPanelEdge(ctx, strips, thumb.y1 - 2, Math.min(imgH - 5, Math.round(thumb.y1 + imgH * 0.6)), 7);
   if (header === null || footer === null) return null;
   const scroll = locateRows(thumb, [header, footer - rowStep * 0.057], rowStep, rowStep * 0.057,
-    rows.map(({ row, y }) => ({ row, y: y - rowStep * 0.27 })));
+    whole.map(({ row, y }) => ({ row, y: y - rowStep * 0.875 })));
   if (!scroll || !total) return scroll;
   // Every shipment out of sight weighs at least a ton.
   const weight = rows.reduce((sum, { tons }) => sum + (tons || 1), 0) + scroll.rowCount - rows.length;
@@ -2033,6 +2038,7 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
 
   const pillW = panel ? panel.unit * 0.508 : rowStep * 0.82;
   const detections = [];
+  const pillBoxes = [];
 
   for (const { box: anchor, type: artType } of anchors) {
     const rowTop = Math.round(anchor.y0 - rowStep * 0.15);
@@ -2089,6 +2095,7 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
     // Pixels of a Shield hexagon can widen the box, so do not judge whether the pill is cut by its full width.
     if (pillBox) pillBox.bodyW = Math.min(pillBox.w, pillW * 0.95);
     let boostBox = pillBox;
+    pillBoxes.push(pillBox);
 
     if (pillBox) {
       ({ value: boostPct, isCertain: boostIsCertain } = await readBoostFromPill(srcCanvas, pillBox, worker));
@@ -2162,12 +2169,12 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
     });
   }
 
-  const rows = detections.map(({ row, tons }, i) => ({ row, tons, y: anchors[i].box.y0 }));
+  const rows = detections.map(({ row, tons }, i) => ({ row, tons, pill: pillBoxes[i] }));
   return buildScanResult(srcCanvas, file.name, includeDebug, {
     planet: label || "Shipments (planet name not read)",
     locationKey: key,
     total,
-    scroll: readShipmentsScroll(ctx, srcCanvas.width, srcCanvas.height, panel, rowStep, rows, total),
+    scroll: readShipmentsScroll(ctx, srcCanvas.width, srcCanvas.height, panel, rows, total),
     artifacts: detections,
   });
 }

@@ -428,7 +428,7 @@ export function dedupeScanResults(results) {
       const key = result.locationKey + (isCarried ? " carried" : "");
       const name = result.planet + (isCarried ? " (carried)" : "");
       if (!places.has(key)) places.set(key, { name, shots: [] });
-      const section = isCarried ? { ...result, total: null, hiddenCards: [] } : result;
+      const section = isCarried ? { ...result, total: null, scroll: null, hiddenCards: [] } : result;
       places.get(key).shots.push({ result: section, index, items });
     }
   }

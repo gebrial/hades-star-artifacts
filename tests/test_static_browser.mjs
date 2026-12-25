@@ -431,6 +431,86 @@ async function scanInPage(evalJs, shots) {
   throw new Error("Scan did not finish: " + (await evalJs(PAGE_STATE)).status);
 }
 
+/** An edit that draws the scrollbar of a phone Shipments list, or none when `offset` is null. */
+const paintShipmentsBar = (offset, rowCount) => {
+  const [top, bottom, pitch, padding] = [479, 1344, 140, 8];
+  const view = bottom - top;
+  const list = rowCount * pitch + padding;
+  return `
+    context.drawImage(canvas, 836, 586, 9, 760, 825, 586, 9, 760);
+    ${offset === null ? "" : `
+      context.fillStyle = "rgb(160, 229, 255)";
+      context.beginPath();
+      context.roundRect(827, ${top + (offset / list) * view}, 7, ${(view * view) / list}, 3.5);
+      context.fill();
+    `}
+  `;
+};
+
+/** What the scrollbar says about the place of the first artifact, and how long the list is. */
+async function checkScrollbars(evalJs) {
+  const failures = [];
+  const expect = async (label, file, options, expected) => {
+    const { scroll } = await scanImage(evalJs, file, options);
+    const actual = scroll && [scroll.firstRow, scroll.rowCount];
+    console.log(`SCROLL ${label}: ${JSON.stringify(actual)}`);
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  };
+  const fixture = (name) => path.join(PROJECT_ROOT, "tests", "fixtures", name);
+  const sample = (name) => path.join(PROJECT_ROOT, "samples", name);
+  const files = {
+    [fixture("storage-scrolled-top.png")]: [0, 3],
+    [fixture("storage-scrolled-middle.png")]: [1, 3],
+    [fixture("storage-scrolled-bottom.png")]: [2, 3],
+    [fixture("desktop-storage.png")]: [0, 2],
+    [fixture("desktop-storage-second-view.png")]: [0, 2],
+    [fixture("desktop-storage-third-view.png")]: [0, 2],
+    [fixture("desktop-storage-social-panel.png")]: [0, 2],
+    [fixture("desktop-storage-scrolled-qs.png")]: [1, 2],
+    [fixture("artifact-container.png")]: null,
+    [fixture("desktop-shipments.png")]: null,
+    [fixture("shipments-panel.png")]: null,
+    [fixture("shipments-selected.png")]: null,
+    [sample("23303_gauss_1.png")]: null,
+    [sample("23304_arrakis_1.png")]: null,
+    [sample("23305_arrakis.png")]: [1, 7],
+    [sample("23306_research_station.png")]: null,
+    [sample("23309_storage_station.png")]: [0, 2],
+    [sample("23311_storage_scrolled.png")]: [0, 2],
+  };
+  for (const [file, expected] of Object.entries(files)) {
+    if (fs.existsSync(file)) await expect(path.basename(file), file, {}, expected);
+  }
+  for (const scale of [0.75, 1.25]) {
+    await expect(`Phone storage at x${scale}`, fixture("storage-scrolled-middle.png"), { scale }, [1, 3]);
+  }
+  // A thumb that contradicts the cards, or that is not whole, gives no place.
+  const middle = fixture("storage-scrolled-middle.png");
+  const hide = (y, h) => ({ edit: `context.fillStyle = "#2b373d"; context.fillRect(802, ${y}, 9, ${h});` });
+  await expect("Thumb cut short", middle, hide(960, 60), null);
+  await expect("Thumb in two parts", middle, hide(850, 10), null);
+  await expect("Thumb half a row off", middle, { edit: "context.drawImage(canvas, 802, 690, 9, 330, 802, 600, 9, 330); context.fillStyle = '#2b373d'; context.fillRect(802, 927, 9, 95);" }, null);
+  if (failures.length) throw new Error("Wrong scrollbar readings:\n" + failures.join("\n"));
+}
+
+/** Three views of a storage of ten Shields and Weapons. The last one hides the pills of the second row. */
+async function checkScrolledStorage(evalJs) {
+  const [top, middle, bottom] = ["top", "middle", "bottom"].map((name) =>
+    ({ name: `${name}.png`, file: path.join(PROJECT_ROOT, "tests", "fixtures", `storage-scrolled-${name}.png`) }));
+  for (const [shots, total, all, warning] of [
+    [[top, bottom], 10, 10], [[bottom, top], 10, 10], [[top, middle], 10, 14], [[middle, top], 10, 14],
+    [[top, middle, bottom], 10, 16], [[bottom, middle, top], 10, 16], [[middle, bottom, top], 10, 16],
+    [[middle, bottom], 6, 8, /4 artifacts may be missing.*in row 1 of the list/],
+  ]) {
+    const label = `Storage views ${shots.map(({ name }) => name).join(" + ")}`;
+    const state = await scanInPage(evalJs, shots);
+    console.log(`${label}: ${state.total}, ${JSON.stringify(state.warnings)}`);
+    const off = await evalJs(`document.getElementById("mergeOverlaps").click(); ${PAGE_STATE}`);
+    assertEqual(label, [state.total, off.total, state.warnings.length], [total, all, warning ? 1 : 0]);
+    if (warning && !warning.test(state.warnings[0])) throw new Error(`${label}: wrong warning ${state.warnings[0]}`);
+  }
+}
+
 async function checkMergeOption(evalJs, send) {
   const fixture = (name) => path.join(PROJECT_ROOT, "tests", "fixtures", name);
   await evalJs(`
@@ -515,15 +595,32 @@ async function checkMergeOption(evalJs, send) {
   const arrakis = path.join(PROJECT_ROOT, "samples", "23305_arrakis.png");
   if (fs.existsSync(arrakis)) {
     const cover = (y) => `context.fillStyle = "#1b1f22"; context.fillRect(31, ${y}, 790, ${1351 - y});`;
-    const shots = [
-      { name: "top.png", file: arrakis, edit: cover(1070) },
-      { name: "bottom.png", file: arrakis, edit: `context.drawImage(canvas, 31, 650, 790, 700, 31, 510, 790, 700); ${cover(1210)}` },
+    const edits = [
+      cover(1070),
+      `context.drawImage(canvas, 31, 650, 790, 700, 31, 510, 790, 700); ${cover(1210)}`,
     ];
+    const withBars = (bars, views = edits) => views.map((edit, i) => ({ name: ["top.png", "bottom.png"][i], file: arrakis, edit: edit + bars[i] }));
+    const shots = withBars([0, 1].map(() => paintShipmentsBar(null)));
     for (const order of [shots, [...shots].reverse()]) {
       const state = await scanInPage(evalJs, order);
       assertEqual("Scrolled Shipments", [state.total, sumOf(state.cards, (card) => card.rows)], [6, 9]);
       if (state.warnings.length !== 1 || !/Arrakis: 8 tons may be missing/.test(state.warnings[0])) {
         throw new Error("Expected one warning about missing tons: " + JSON.stringify(state.warnings));
+      }
+    }
+
+    // The same views with scrollbars. The first and the last of eight rows are in neither of them.
+    // Then with bars that put both views at the same place, which their artifacts contradict.
+    // Only the rows move, because the game keeps the panel and what shines through it in place.
+    const rowsOnly = edits.map((edit) => edit.replaceAll("31, ", "50, ").replaceAll("790, ", "760, "));
+    for (const [offsets, expected, warnings] of [
+      [[123, 263], [6, 9], [/Arrakis: 8 tons may be missing.*in rows 1, 8 of the list/]],
+      [[123, 123], [6, 9], [/scrollbars and the artifacts do not agree/, /8 tons may be missing/]],
+    ]) {
+      const state = await scanInPage(evalJs, withBars(offsets.map((offset) => paintShipmentsBar(offset, 8)), rowsOnly));
+      assertEqual(`Shipments scrolled to ${offsets}`, [state.total, sumOf(state.cards, (card) => card.rows)], expected);
+      if (state.warnings.length !== warnings.length || !warnings.every((re, i) => re.test(state.warnings[i]))) {
+        throw new Error(`Wrong warnings for Shipments scrolled to ${offsets}: ` + JSON.stringify(state.warnings));
       }
     }
 
@@ -1701,7 +1798,9 @@ async function run() {
 
     await checkHeadersAndUncertainty(evalJs);
     await checkPlanetNames(evalJs);
+    await checkScrollbars(evalJs);
     await checkMergeOption(evalJs, send);
+    await checkScrolledStorage(evalJs);
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();
