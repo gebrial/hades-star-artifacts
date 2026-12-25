@@ -548,18 +548,18 @@ function extractOcrBoxes(ocrResult, scale = 1) {
   return boxes;
 }
 
-/** Normalize a planet name such as "1a - Arrakis I", or return null if the text does not have that shape. */
-function parsePlanetName(text) {
-  const match = /(?:^|\s)([0-9IlO|]{1,2})\s?([a-z])\s*[-–—]+\s*([\p{Lu}l|].*)$/u.exec(text.replace(/\s+/g, " ").trim());
-  if (!match) return null;
-  const sector = match[1].replace(/[Il|]/g, "1").replace(/O/g, "0");
-  // The trailing I, II or III can read as any mix of I, l, 1, | and !.
-  const name = match[3]
-    .replace(/^[l|]/, "I")
-    .replace(/ [Il1|!]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
-  // Digits here come from the tonnage below the name.
-  if (!/^\p{L}[\p{L}'’ -]*\p{L}$/u.test(name)) return null;
-  return `${sector}${match[2]} - ${name}`;
+// OCR confidence (0-100) a planet name reading needs when another crop size agrees with it, and when none does.
+const MIN_AGREED_CONFIDENCE = 50;
+const MIN_LONE_CONFIDENCE = 70;
+
+/** Tidy one reading of a planet name. Players can type any name, so the text itself is not validated. */
+function cleanPlanetName(text) {
+  const name = text
+    .replace(/\s+/g, " ")
+    .trim()
+    // A lone I, II or III reads as a mix of I, l, | and !. Digits are kept, as the name may have them.
+    .replace(/ [Il|!]{1,3}$/, (numeral) => " " + "I".repeat(numeral.length - 1));
+  return /[\p{L}\p{N}]/u.test(name) ? name : null;
 }
 
 /** Enlarge a crop and stretch its own contrast to dark text on white. */
@@ -610,7 +610,8 @@ function findTitleBottom(ctx, { x0, y0, x1, y1 }) {
 
 /**
  * Read the planet name under the SHIPMENTS title. Full-page OCR can skip that small dim line or join it
- * to the bar and tonnage below it, so it is read again from its own enlarged crop.
+ * to the bar and tonnage below it, so it is read from its own enlarged crop. Returns a name that two
+ * sizes of the crop agree on, else the most confident reading, or null if none is confident.
  */
 async function readPlanetName(srcCanvas, ctx, boxes, worker) {
   const title = boxes
@@ -626,25 +627,24 @@ async function readPlanetName(srcCanvas, ctx, boxes, worker) {
   const titleBottom = findTitleBottom(ctx, title);
   const y0 = Math.round(titleBottom + unit * 0.1);
   const y1 = Math.min(srcCanvas.height, Math.round(titleBottom + unit * 0.27));
-  if (x1 - x0 >= 12 && y1 - y0 >= 5) {
-    await worker.setParameters({ tessedit_pageseg_mode: "7" });
-    try {
-      for (const targetUnit of [440, 320, 600]) {
-        const crop = renderDimTextCrop(srcCanvas, x0, y0, x1, y1, targetUnit / unit);
-        const name = parsePlanetName((await worker.recognize(crop))?.data?.text || "");
-        if (name) return name;
-      }
-    } finally {
-      await worker.setParameters({ tessedit_pageseg_mode: "3" });
-    }
-  }
+  if (x1 - x0 < 12 || y1 - y0 < 5) return null;
 
-  for (const b of boxes) {
-    if (b.isWord || b.y0 < titleBottom - 5 || b.y0 > titleBottom + unit * 0.4) continue;
-    const name = parsePlanetName(b.text);
-    if (name) return name;
+  const readings = [];
+  await worker.setParameters({ tessedit_pageseg_mode: "7" });
+  try {
+    for (const targetUnit of [440, 320, 600]) {
+      const crop = renderDimTextCrop(srcCanvas, x0, y0, x1, y1, targetUnit / unit);
+      const { text, confidence } = (await worker.recognize(crop)).data;
+      const name = cleanPlanetName(text || "");
+      if (!name || confidence < MIN_AGREED_CONFIDENCE) continue;
+      if (readings.some((r) => r.name === name)) return name;
+      readings.push({ name, confidence });
+    }
+  } finally {
+    await worker.setParameters({ tessedit_pageseg_mode: "3" });
   }
-  return null;
+  const best = readings.sort((a, b) => b.confidence - a.confidence)[0];
+  return best && best.confidence >= MIN_LONE_CONFIDENCE ? best.name : null;
 }
 
 // ---------------------------------------------------------------------------

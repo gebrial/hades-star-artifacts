@@ -610,6 +610,37 @@ async function run() {
       if (planet !== "1a - Arrakis") throw new Error(`Wrong planet for ${name} at ${scale}x: ${planet}`);
     }
 
+    // Players can give a planet any name, so paint some over a real one. A blank line must not give a name.
+    const arrakisPng = fs.readFileSync(path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png")).toString("base64");
+    const planetNames = ["Homeworld", "luna", "Base 42", "Arrakis 1", "X-17/b", "The Great Hydrogen Farm", ""];
+    const paintedPlanets = await evalJs(`
+      (async () => {
+        const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?planet");
+        const templates = await loadQsTemplates();
+        const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${arrakisPng}")).blob());
+        const planets = [];
+        for (const name of ${JSON.stringify(planetNames)}) {
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(bitmap, 0, 0);
+          ctx.drawImage(bitmap, 180, 310, 504, 14, 180, 324, 504, 48); // panel background over the old name
+          ctx.fillStyle = "rgb(98, 143, 163)";
+          ctx.font = "30px Arial";
+          ctx.textAlign = "center";
+          ctx.fillText(name, 432, 359);
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+          const file = new File([blob], "planet.png", { type: "image/png" });
+          planets.push((await scanScreenshotFile(file, templates, { includeDebug: false })).planet);
+        }
+        return planets;
+      })()
+    `);
+    if (JSON.stringify(paintedPlanets) !== JSON.stringify(planetNames.map((name) => name || null))) {
+      throw new Error(`Wrong painted planet names: ${JSON.stringify(paintedPlanets)}`);
+    }
+
     // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon
     // over the first Artifact Container card. The second card stays an orange Drone.
     const [containerPng, transportPng] = ["artifact-container.png", "stacked-shipments.png"].map((name) =>
