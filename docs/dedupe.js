@@ -2,7 +2,8 @@
  * Merge artifacts that appear in more than one screenshot of the same place.
  *
  * Players own many identical artifacts, so equal rows never prove a repeat on their own. The evidence
- * is a shared location key, the order and grid position of the rows, and the total in the header.
+ * is a shared location key, the total in the header, and where the rows are: their place in the whole list
+ * when the scrollbar shows it, or else their order and grid position.
  * This module has no DOM or OCR code and never changes the scan results it is given.
  */
 
@@ -52,10 +53,11 @@ function mergeReadings(a, b) {
 // stored cards four. `refs` says where each artifact was seen. The first of them keeps it.
 // ---------------------------------------------------------------------------
 
-function createList({ result, index, items }) {
+/** Rows count from the first visible one, or from `firstRow`, the place of that one in the whole list. */
+function createList({ result, index, items }, firstRow = 0) {
   const columns = items.some(({ artifact }) => artifact.col !== undefined) ? CARD_COLUMNS : 1;
   const list = { columns, slots: new Map(), hidden: new Set(), rows: new Set() };
-  const slotOf = (item, i) => (item.row ?? i) * columns + (item.col ?? 0);
+  const slotOf = (item, i) => (firstRow + (item.row ?? i)) * columns + (item.col ?? 0);
   items.forEach(({ artifact, i }) => {
     let slot = slotOf(artifact, i);
     // Two rows with one number would overwrite each other. A fraction keeps both, and never aligns.
@@ -218,13 +220,40 @@ function joinChangedList(list, other) {
 }
 
 /**
+ * Put views on their places in the whole list, which their scrollbars show. The same place is the same
+ * artifact, and another place another one, even among identical artifacts. Returns null if the readings
+ * contradict that: then the list changed between the views, or a reading is wrong.
+ */
+function joinByPosition(shots, total) {
+  const { rowCount } = shots[0].result.scroll;
+  if (shots.some(({ result }) => result.scroll.rowCount !== rowCount)) return null;
+  const [list, ...rest] = shots.map((shot) => createList(shot, shot.result.scroll.firstRow));
+  for (const other of rest) {
+    const match = compareAt(list, other, 0, total?.unit);
+    if (match.conflicts || (total && match.size > total.used)) return null;
+    joinLists(list, other, match, false);
+  }
+  return list;
+}
+
+/**
  * Combine views that show the same total, or none. Returns the list and what was doubtful.
  * In a chain of scrolled views, two of them can add up to the total by chance while a third one links
  * them. So follow the overlaps first, and trust such a sum only if they do not lead to the total.
+ * Views whose places are known are one view to begin with, and the others are lined up with that.
  */
 function joinSameTotal(shots, total) {
-  const attempts = [false, true].map((trustsSum) =>
-    joinInTurn(shots.map(createList), total, trustsSum));
+  const placed = shots.filter(({ result }) => result.scroll);
+  const isPlaced = placed.length > 1 && joinByPosition(placed, total) !== null;
+  const createLists = () => (isPlaced
+    ? [joinByPosition(placed, total), ...shots.filter((shot) => !placed.includes(shot)).map((shot) => createList(shot))]
+    : shots.map((shot) => createList(shot)));
+  const attempts = [false, true].map((trustsSum) => {
+    const joined = joinInTurn(createLists(), total, trustsSum);
+    joined.doubts.isMisplaced = placed.length > 1 && !isPlaced;
+    if (isPlaced && placed.length === shots.length) joined.rowCount = placed[0].result.scroll.rowCount;
+    return joined;
+  });
   return attempts.find(({ list, doubts }) => total && !doubts.isChanged && sizeOf(list, total.unit) === total.used) || attempts[0];
 }
 
@@ -261,6 +290,19 @@ function describeAmount(amount, unit) {
   return `${amount} artifact${amount === 1 ? "" : "s"}`;
 }
 
+/** The rows of a list with known places that were read in no screenshot, counted from 1. */
+function findUnseenRows({ list, rowCount }, total) {
+  // A storage also has rows for the artifacts it could still take.
+  const filled = total?.unit === "count" ? Math.ceil(total.used / list.columns) : rowCount;
+  const seen = new Set([...list.slots.keys(), ...list.hidden].map((slot) => Math.floor(slot / list.columns)));
+  return Array.from({ length: Math.min(rowCount, filled) }, (_, row) => row).filter((row) => !seen.has(row)).map((row) => row + 1);
+}
+
+function describeRows(rows) {
+  if (!rows.length) return "";
+  return ` Nothing was read in row${rows.length === 1 ? "" : "s"} ${rows.join(", ")} of the list.`;
+}
+
 /** Combine all distinct screenshots of one place. */
 function mergePlace(name, shots) {
   // Work in an order that depends only on what the screenshots show, not on how they were uploaded.
@@ -278,6 +320,7 @@ function mergePlace(name, shots) {
   let list = null;
   let isChanged = false;
   let isOutdated = false;
+  let unseenRows = [];
   // A screenshot without a readable total is assumed to belong with the largest one.
   for (const used of totals.length ? totals : [null]) {
     const group = ordered.filter(({ result }) => (result.total?.used ?? totals[0] ?? null) === used);
@@ -292,6 +335,10 @@ function mergePlace(name, shots) {
     if (doubts.hasConflict) {
       warnings.push(`${name}: some artifacts were read differently in two screenshots of the same rows. Check them in Review scan.`);
     }
+    if (doubts.isMisplaced && !doubts.isChanged && !doubts.hasConflict) {
+      warnings.push(`${name}: the scrollbars and the artifacts do not agree on how the screenshots overlap, so the contents may have changed between them. Check the count.`);
+    }
+    if (joined.rowCount && totals.length < 2) unseenRows = findUnseenRows(joined, total);
     if (!list) list = joined.list;
     else if (joinChangedList(list, joined.list)) isOutdated = true;
     else isChanged = true;
@@ -308,7 +355,7 @@ function mergePlace(name, shots) {
     const missing = total.used - found;
     if (missing > 0) {
       const cargo = total.unit === "tons" ? " Other cargo may also count toward the total." : "";
-      warnings.push(`${name}: ${describeAmount(missing, total.unit)} may be missing. The screenshots show ${found} of ${total.used}.${cargo}`);
+      warnings.push(`${name}: ${describeAmount(missing, total.unit)} may be missing. The screenshots show ${found} of ${total.used}.${describeRows(unseenRows)}${cargo}`);
     } else if (missing < 0 && !isChanged) {
       warnings.push(`${name}: found ${describeAmount(found, total.unit)}, but the total is ${total.used}. Some may be counted twice.`);
     }

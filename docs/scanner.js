@@ -918,6 +918,134 @@ function checkTotal(total, artifacts) {
 }
 
 // ---------------------------------------------------------------------------
+// Scroll position. A list that does not fit on screen has a scrollbar, whose thumb tells how long the
+// list is and which part of it shows: thumb / view = view / list. A wrong position is worse than none,
+// so every measure has to agree with another one, or there is no position at all.
+// ---------------------------------------------------------------------------
+
+/** Find the one thin, upright, light blue bar in [x0, x1). Any doubt gives null. */
+function findScrollThumb(ctx, imgH, x0, x1) {
+  const w = x1 - x0;
+  if (w < 8) return null;
+  const data = ctx.getImageData(x0, 0, w, imgH).data;
+  const minH = Math.max(30, imgH * 0.04);
+  const runs = [];
+  for (let x = 0; x < w; x++) {
+    for (let y = 0, start = 0; y <= imgH; y++) {
+      const p = (y * w + x) * 4;
+      if (y < imgH && Math.abs(data[p] - 160) <= 30 && Math.abs(data[p + 1] - 229) <= 25 && data[p + 2] >= 225) continue;
+      if (y - start >= minH) runs.push({ x: x + x0, y0: start, y1: y });
+      start = y + 1;
+    }
+  }
+  const bars = [];
+  for (const run of runs) {
+    const bar = bars.find((other) => other.x1 === run.x && Math.abs(other.y0 - run.y0) <= 6 && Math.abs(other.y1 - run.y1) <= 6);
+    if (!bar) bars.push({ x0: run.x, x1: run.x + 1, y0: run.y0, y1: run.y1 });
+    else Object.assign(bar, { x1: run.x + 1, y0: Math.min(bar.y0, run.y0), y1: Math.max(bar.y1, run.y1) });
+  }
+  const thumbs = bars.filter((bar) => bar.x1 - bar.x0 >= 2 && bar.y1 - bar.y0 >= (bar.x1 - bar.x0) * 10);
+  return thumbs.length === 1 ? thumbs[0] : null;
+}
+
+/**
+ * Follow each strip [x0, x1) from `from` to `to` until its brightness changes at once, as at the edge
+ * of a panel. Returns the first row past that edge, or null unless all strips agree on it.
+ */
+function findPanelEdge(ctx, strips, from, to, minStep) {
+  const step = Math.sign(to - from);
+  const top = Math.min(from, to) - 3;
+  const height = Math.abs(to - from) + 7;
+  const edges = strips.map(([x0, x1]) => {
+    const w = x1 - x0;
+    if (w < 2 || top < 0) return null;
+    const gray = rgbaToGray(ctx.getImageData(x0, top, w, height).data, w, height);
+    const rows = Array.from({ length: height }, (_, y) => median(gray.subarray(y * w, (y + 1) * w)));
+    for (let y = from - top; y !== to - top; y += step) {
+      if (Math.abs(rows[y + step] - rows[y - step]) >= minStep) {
+        // Take the steepest place, because a scaled edge covers a few rows.
+        const change = (at) => Math.abs(rows[at + step] - rows[at]);
+        const at = change(y) >= change(y - step) ? y : y - step;
+        return at + top + (step > 0 ? 1 : 0);
+      }
+    }
+    return null;
+  });
+  if (edges.includes(null) || Math.max(...edges) - Math.min(...edges) > 1) return null;
+  return median(edges);
+}
+
+/**
+ * Turn a thumb into row numbers. `view` is the visible part of the list as [top, bottom], and `items` are
+ * {row, y} with y where the item would be at the top of the list if it were in its first row.
+ * Returns {firstRow, rowCount}: the place in the whole list of the items with row 0, and its length.
+ */
+function locateRows(thumb, [top, bottom], pitch, padding, items) {
+  const viewH = bottom - top;
+  const thumbH = thumb.y1 - thumb.y0;
+  const slack = Math.max(2, pitch * 0.025);
+  if (!items.length || thumb.y0 < top - slack || thumb.y1 > bottom + slack || thumbH < viewH * 0.15 || thumbH > viewH * 0.985) return null;
+  const rows = ((viewH * viewH) / thumbH - padding) / pitch;
+  const rowCount = Math.round(rows);
+  // One pixel more or less of the thumb must not matter either.
+  if (Math.abs(rows - rowCount) > 0.15 || rows / thumbH > 0.25) return null;
+
+  const hiddenH = rowCount * pitch + padding - viewH;
+  const offset = Math.min(1, Math.max(0, (thumb.y0 - top) / (viewH - thumbH))) * hiddenH;
+  const places = items.map(({ row, y }) => (offset + y - top) / pitch - row);
+  const firstRow = Math.round(median(places)) || 0; // no -0
+  if (places.some((place) => Math.abs(place - firstRow) > 0.15)) return null;
+  const lastRow = firstRow + Math.max(...items.map(({ row }) => row));
+  return firstRow >= 0 && lastRow < rowCount ? { firstRow, rowCount } : null;
+}
+
+/** Where the visible cards of the Storage Station are in its grid. `grid` has {pill, row, col}. */
+function readStorageScroll(ctx, imgW, imgH, grid, total) {
+  if (!grid.length) return null;
+  const left = Math.min(...grid.map(({ pill }) => pill.cx));
+  const cardW = median(grid.map(({ pill }) => pill.w));
+  const thumb = findScrollThumb(ctx, imgH, Math.round(left), Math.min(imgW, Math.round(left + cardW * 6.5)));
+  if (!thumb) return null;
+  // The bar is 3.41 columns right of the first one. This also shows that no card left of these was missed.
+  const columnW = ((thumb.x0 + thumb.x1) / 2 - left) / 3.41;
+  if (Math.abs(cardW / columnW - 0.62) > 0.05) return null;
+  if (grid.some(({ pill, col }) => Math.abs((pill.cx - left) / columnW - col) > 0.1)) return null;
+
+  // Between the columns there is only the panel, from the line below its title to the hydrogen bar.
+  const strips = [0.5, 1.5, 2.5].map((col) => [-0.05, 0.05].map((side) => Math.round(left + (col + side) * columnW)));
+  const line = findPanelEdge(ctx, strips, thumb.y0 + 2, Math.max(4, Math.round(thumb.y0 - columnW * 3)), 10);
+  const bar = findPanelEdge(ctx, strips, thumb.y1 - 2, Math.min(imgH - 5, Math.round(thumb.y1 + columnW * 3)), 8);
+  if (line === null || bar === null) return null;
+  const scroll = locateRows(thumb, [line, bar - columnW * 0.06], columnW * 1.6, 0,
+    grid.map(({ pill, row }) => ({ row, y: pill.isTopCut ? pill.y1 - cardW * 0.49 : pill.y0 })));
+  if (!scroll || !total) return scroll;
+  // The list has a place for every artifact that fits, and they fill it without gaps.
+  const isInside = grid.every(({ row, col }) => (scroll.firstRow + row) * 4 + col < total.used);
+  return isInside && scroll.rowCount >= Math.ceil(total.used / 4) && scroll.rowCount <= Math.ceil(total.capacity / 4) ? scroll : null;
+}
+
+/** Where the visible Shipments are in the list. `rows` has {row, y, tons}, with y the top of the text. */
+function readShipmentsScroll(ctx, imgW, imgH, panel, rowStep, rows, total) {
+  if (!panel) return null;
+  const { cx, unit } = panel;
+  const thumb = findScrollThumb(ctx, imgH, Math.round(cx + unit * 1.6), Math.min(imgW, Math.round(cx + unit * 1.9)));
+  if (!thumb) return null;
+  // The list is as wide as the panel, whose header and footer have another shade.
+  const strips = [[thumb.x0 - unit * 0.06, thumb.x0 - unit * 0.02], [cx - unit * 1.74, cx - unit * 1.7]]
+    .map((strip) => strip.map(Math.round));
+  if (strips[1][0] < 0) return null;
+  const header = findPanelEdge(ctx, strips, thumb.y0 + 2, Math.max(4, Math.round(thumb.y0 - imgH * 0.6)), 7);
+  const footer = findPanelEdge(ctx, strips, thumb.y1 - 2, Math.min(imgH - 5, Math.round(thumb.y1 + imgH * 0.6)), 7);
+  if (header === null || footer === null) return null;
+  const scroll = locateRows(thumb, [header, footer - rowStep * 0.057], rowStep, rowStep * 0.057,
+    rows.map(({ row, y }) => ({ row, y: y - rowStep * 0.27 })));
+  if (!scroll || !total) return scroll;
+  // Every shipment out of sight weighs at least a ton.
+  const weight = rows.reduce((sum, { tons }) => sum + (tons || 1), 0) + scroll.rowCount - rows.length;
+  return weight <= total.used ? scroll : null;
+}
+
+// ---------------------------------------------------------------------------
 // 4. Main Screenshot Parser + Debug Overlay Renderer
 // ---------------------------------------------------------------------------
 
@@ -1725,11 +1853,14 @@ async function parseStorageStation(srcCanvas, ctx, templates, worker, includeDeb
   const detections = [...grid, ...carried].filter((card) => card.artifact)
     .map(({ artifact, row, col }) => ({ ...artifact, row, col }));
   const { station, total } = await readStationHeader(srcCanvas, words, grid.map((card) => card.pill), worker);
+  // Only the panel of the Storage Station is known well enough to measure its scrollbar.
+  const scroll = station?.key === "storage-station" ? readStorageScroll(ctx, imgW, imgH, grid, total) : null;
 
   return buildScanResult(srcCanvas, filename, includeDebug, {
     planet: station ? station.name : "Artifact cards (title not visible)",
     locationKey: station ? station.key : null,
     total,
+    scroll,
     artifacts: detections,
     hiddenCards: grid.filter((card) => !card.artifact)
       .map(({ boost, pill, row, col }) => ({ boost_pct: boost, row, col, rowBbox: storedCardBbox(pill, imgW, imgH) })),
@@ -1782,13 +1913,15 @@ function readQsBadge(ctx, imgW, imgH, [x0, y0, x1, y1], templates, artType) {
  *  - locationRead / locationKey: whether the title or planet name was read well enough to tell places apart,
  *    and an id for that place (null when it was not). Only equal keys mean the same place.
  *  - total: {used, capacity, unit: "count" | "tons"} from the header, or null.
+ *  - scroll: {firstRow, rowCount} when the scrollbar shows for certain where the list is: the place in the whole
+ *    list of the artifacts with row 0, and the number of rows it has. Otherwise null.
  *  - artifacts: each has row (and col for cards) counted from the first visible one, `uncertain`
  *    (any of "type", "level", "boost", "qs" that were guessed or partly hidden), and `clipped`.
  *    Storage cards also have `carried`: whether the card is in the Carried Artifacts section, which
  *    numbers its own rows and does not count toward the total.
  *  - hiddenCards: cards whose type is covered, so they are not in artifacts.
  */
-function buildScanResult(srcCanvas, filename, includeDebug, { planet, locationKey, total, artifacts, hiddenCards = [] }) {
+function buildScanResult(srcCanvas, filename, includeDebug, { planet, locationKey, total, scroll = null, artifacts, hiddenCards = [] }) {
   return {
     filename,
     width: srcCanvas.width,
@@ -1797,6 +1930,7 @@ function buildScanResult(srcCanvas, filename, includeDebug, { planet, locationKe
     locationRead: locationKey !== null,
     locationKey,
     total: checkTotal(total, artifacts),
+    scroll,
     count: artifacts.length,
     artifacts,
     hiddenCards,
@@ -2028,10 +2162,12 @@ async function scanImage(file, templates, { includeDebug = true, onProgress } = 
     });
   }
 
+  const rows = detections.map(({ row, tons }, i) => ({ row, tons, y: anchors[i].box.y0 }));
   return buildScanResult(srcCanvas, file.name, includeDebug, {
     planet: label || "Shipments (planet name not read)",
     locationKey: key,
     total,
+    scroll: readShipmentsScroll(ctx, srcCanvas.width, srcCanvas.height, panel, rowStep, rows, total),
     artifacts: detections,
   });
 }

@@ -38,7 +38,7 @@ function artifacts(text, columns = 1) {
 }
 
 let fileCount = 0;
-function shot(text, { place = "planet:1a - arrakis", total = null, unit = "tons", columns = 1, hash } = {}) {
+function shot(text, { place = "planet:1a - arrakis", total = null, unit = "tons", columns = 1, hash, scroll = null } = {}) {
   const list = artifacts(text, columns);
   fileCount++;
   return {
@@ -48,6 +48,7 @@ function shot(text, { place = "planet:1a - arrakis", total = null, unit = "tons"
     locationRead: Boolean(place),
     locationKey: place,
     total: total === null ? null : { used: total, capacity: 200, unit },
+    scroll,
     count: list.length,
     artifacts: list,
     hiddenCards: [],
@@ -61,6 +62,15 @@ const loadedStorage = (text, total, carried) => {
   const extra = artifacts(carried, 4).map((a) => ({ ...a, carried: true }));
   return { ...result, count: result.count + extra.length, artifacts: [...result.artifacts, ...extra] };
 };
+/** Rows `from` to `to` of a list, with the place that the scrollbar shows, or a wrong one `off` rows down. */
+function placed(text, from, to, { off = 0, total } = {}) {
+  const rows = text.split(" ");
+  return planet(rows.slice(from, to).join(" "), total ?? tonsOf(text), { scroll: { firstRow: from + off, rowCount: rows.length } });
+}
+function placedStorage(text, from, to, { used = text.split(" ").length } = {}) {
+  const rowCount = Math.ceil(text.split(" ").length / 4);
+  return storage(slice(text, from * 4, to * 4), used, { scroll: { firstRow: from, rowCount } });
+}
 const container = (text) => shot(text, { place: "container", columns: 4 });
 
 function permutations(items) {
@@ -75,6 +85,8 @@ const countOf = (results) => results.reduce((sum, r) => sum + r.artifacts.length
 
 const nineMiners = "M9 M9 M9 M9 M9 M9 M9 M9 M9";
 const sixMiners = "M9 M9 M9 M9 M9 M9";
+const tenMiners = "M9 M9 M9 M9 M9 M9 M9 M9 M9 M9";
+const twelveMiners = `${tenMiners} M9 M9`;
 const longList = "M9 C9 D9 S9 W9 M10 C10 D10 S10 W10 M11 C11";
 const slice = (text, from, to) => text.split(" ").slice(from, to).join(" ");
 const tonsOf = (text) => artifacts(text).reduce((sum, a) => sum + a.tons, 0);
@@ -143,6 +155,33 @@ const CASES = [
   ["clear overlap, and a chance match gives the total", [planet("D9 M9 C9 T9 S9 W9", 88), planet("C9 T9 S9 W9 T9 D9", 88)], 8,
     [/more than one way/, /24 tons may be missing/]],
   ["two rows overlap, or the views only touch", [planet("D9 M9 C9 T9", 64), planet("C9 T9 S9 W9", 64)], 8, [/more than one way/]],
+  // Views whose scrollbars show where they are.
+  ["placed: identical Miners overlap", [placed(tenMiners, 0, 6), placed(tenMiners, 4, 10)], 10, []],
+  ["placed: identical Miners, views that only touch", [placed(tenMiners, 0, 5), placed(tenMiners, 5, 10)], 10, []],
+  ["placed: identical Miners, the same partial view twice", [placed(tenMiners, 2, 7), placed(tenMiners, 2, 7)], 5,
+    [/40 tons may be missing.*read in rows 1, 2, 8, 9, 10 of the list/]],
+  ["placed: identical Miners, rows between the views unseen", [placed(tenMiners, 0, 4), placed(tenMiners, 5, 10)], 9,
+    [/8 tons may be missing.*read in row 5 of the list/]],
+  ["placed: a chain of identical Miners", [placed(tenMiners, 0, 4), placed(tenMiners, 3, 7), placed(tenMiners, 6, 10)], 10, []],
+  ["placed: a chain with a repeat", [[0, 4], [3, 7], [3, 7], [6, 10]].map(([from, to]) => placed(tenMiners, from, to)), 10, []],
+  ["placed: a chain that ends unseen", [[1, 4], [2, 6], [3, 7]].map(([from, to]) => placed(tenMiners, from, to)), 6,
+    [/32 tons may be missing.*rows 1, 8, 9, 10 /]],
+  ["placed: total unread", [placed(tenMiners, 0, 6), { ...placed(tenMiners, 4, 10), total: null }], 10, []],
+  ["placed: rows missed in both views", [
+    planet("M9 M9 . M9 M9 M9", 80, { scroll: { firstRow: 0, rowCount: 10 } }),
+    planet("M9 . M9 M9 M9 M9", 80, { scroll: { firstRow: 4, rowCount: 10 } })], 9, [/8 tons may be missing.*in row 3 /]],
+  ["placed: identical storage cards", [placedStorage(twelveMiners, 0, 2), placedStorage(twelveMiners, 1, 3)], 12, []],
+  ["placed: storage with room left", [1, 2].map(() => placedStorage(twelveMiners, 1, 2, { used: 8 })), 4, [/4 artifacts.*in row 1 of/]],
+  ["placed: one artifact replaced", [placed("M9 C9 D9 S9 W9 M9", 0, 4), placed("M9 C9 W9 S9 W9 M9", 1, 6)], 6, [/read differently/]],
+  ["placed: lists of different lengths", [placed(sixMiners, 0, 4), placed(tenMiners, 6, 10, { total: 48 })], 6, [/do not agree/]],
+  // A place that is one row off shows in the artifacts, or in the total.
+  ["placed: one row off among different artifacts", [placed(longList, 0, 8), placed(longList, 5, 11, { off: 1 })], 11, [/do not agree/, /may be missing/]],
+  ["placed: one row off among identical artifacts", [placed(nineMiners, 0, 6), placed(nineMiners + " M9", 3, 9, { off: 1, total: 72 }),
+  ].map((view) => ({ ...view, scroll: { ...view.scroll, rowCount: 10 } })), 9, [/do not agree/]],
+  ["one view without a scrollbar", [placed(longList, 0, 8), { ...placed(longList, 5, 12), scroll: null }], 12, [], longList],
+  ["one view without a scrollbar, identical Miners unsure", [placed(tenMiners, 0, 6), { ...placed(tenMiners, 2, 5), scroll: null }], 6,
+    [/more than one way/, /32 tons may be missing/]],
+  ["two placed views and one without a scrollbar", [placed(longList, 0, 5), placed(longList, 5, 9), { ...placed(longList, 7, 12), scroll: null }], 12, [], longList],
   ["empty screenshot", [planet("", 40), planet("T11", 40)], 1, []],
 ];
 
