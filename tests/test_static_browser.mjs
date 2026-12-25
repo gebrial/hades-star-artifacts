@@ -594,7 +594,6 @@ async function run() {
     }
 
     // A reused OCR engine reads the full-page weight with an extra leading digit ("140 tons").
-
     // Scanning the annotated fixture twice in one module keeps the same OCR worker, as the
     // page does on a second scan or multi-file upload. Both scans must still resolve Lvl 11.
     const annotatedPng = fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", "shipments-annotated.png")).toString("base64");
@@ -623,6 +622,40 @@ async function run() {
       [type, polarity, tech, 11, boost]);
     if (JSON.stringify(reusedScans) !== JSON.stringify([expectedAnnotated, expectedAnnotated])) {
       throw new Error(`Annotated scan with reused OCR failed: ${JSON.stringify(reusedScans)}`);
+    }
+
+    // A slightly brighter faded Light badge must not be mistaken for a brighter Dark badge.
+    const dimmedLightPng = fs.readFileSync(path.join(PROJECT_ROOT, "tests", "fixtures", "shipments-dimmed-light-qs.png")).toString("base64");
+    const brightFadedRows = await evalJs(`
+      (async () => {
+        const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?bright-faded-light");
+        const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${dimmedLightPng}")).blob());
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(bitmap, 0, 0);
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 4) {
+          d[i] = Math.min(255, Math.round(d[i] * 1.15));
+          d[i + 1] = Math.min(255, Math.round(d[i + 1] * 1.15));
+          d[i + 2] = Math.min(255, Math.round(d[i + 2] * 1.15));
+        }
+        ctx.putImageData(img, 0, 0);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        const file = new File([blob], "bright-faded.png", { type: "image/png" });
+        const { artifacts } = await scanScreenshotFile(file, await loadQsTemplates(), { includeDebug: false });
+        return artifacts.map((a) => [a.type, a.qs_polarity, a.qs_tech, a.level, a.boost_pct]);
+      })()
+    `);
+    const expectedBrightFaded = [["Shield", 11, 358], ["Drone", 11, 358]];
+    if (brightFadedRows.length !== expectedBrightFaded.length || brightFadedRows.some((row, i) => {
+      const [type, polarity, tech, level, boost] = row;
+      const [wantType, wantLevel, wantBoost] = expectedBrightFaded[i];
+      return type !== wantType || level !== wantLevel || boost !== wantBoost || polarity === "Dark";
+    })) {
+      throw new Error(`Bright faded Light badges misread: ${JSON.stringify(brightFadedRows)}`);
     }
 
     // At these sizes the OCR box of the SHIPMENTS title reaches down into the planet name.

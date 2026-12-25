@@ -217,7 +217,7 @@ function inferBadgePolarity(gray) {
   const p85 = percentile(gray, 85);
 
   if (mean >= 120 && p85 >= 180) return "Light";
-  if (std >= 5.0 && p15 <= 32.0) return "Dark";
+  if (std >= 5.0 && p15 <= 24.0) return "Dark";
   return null;
 }
 
