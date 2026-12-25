@@ -736,7 +736,10 @@ function findTitleBottom(ctx, { x0, y0, x1, y1 }) {
   return y1;
 }
 
-/** List the characters in a crop from left to right by their connected ink. Dots and accents join their letter. */
+/**
+ * List the characters in a crop from left to right by their connected ink. Dots and accents join their letter.
+ * For each, area is the size of its largest part and topArea the size of its highest part.
+ */
 function findGlyphs({ isInk, w, h, capHeight }) {
   const seen = new Uint8Array(isInk);
   const parts = [];
@@ -744,7 +747,7 @@ function findGlyphs({ isInk, w, h, capHeight }) {
     if (!seen[start]) continue;
     seen[start] = 0;
     const stack = [start];
-    const part = { x0: w, x1: 0, area: 0, parts: 1 };
+    const part = { x0: w, x1: 0, y0: Math.floor(start / w), area: 0, parts: 1 };
     while (stack.length) {
       const i = stack.pop();
       const x = i % w;
@@ -760,7 +763,7 @@ function findGlyphs({ isInk, w, h, capHeight }) {
         }
       }
     }
-    if (part.area >= capHeight * capHeight * 0.005) parts.push(part);
+    if (part.area >= capHeight * capHeight * 0.005) parts.push({ ...part, topArea: part.area });
   }
   const glyphs = [];
   for (const part of parts.sort((a, b) => a.x0 - b.x0)) {
@@ -769,6 +772,11 @@ function findGlyphs({ isInk, w, h, capHeight }) {
     if (last && overlap >= Math.min(last.x1 - last.x0, part.x1 - part.x0) * 0.6) {
       last.x1 = Math.max(last.x1, part.x1);
       last.parts++;
+      last.area = Math.max(last.area, part.area);
+      if (part.y0 < last.y0) {
+        last.y0 = part.y0;
+        last.topArea = part.area;
+      }
     } else {
       glyphs.push({ ...part });
     }
@@ -793,9 +801,10 @@ function planetKey(name, crop) {
   let key = "";
   let at = 0;
   for (const [i, char] of chars.entries()) {
-    const { x0, x1, parts } = glyphs[i];
-    // The thin tail of a g can come apart from its bowl.
-    if (char.normalize("NFD").length > 1 || (parts > 1 && !/[gij!?:;=%]/.test(char))) return null;
+    const { x0, x1, parts, area, topArea } = glyphs[i];
+    // The thin tail of a g can come apart from its bowl. A small part above the bowl is an accent that OCR missed.
+    const isSplitG = char === "g" && topArea === area;
+    if (char.normalize("NFD").length > 1 || (parts > 1 && !isSplitG && !/[ij!?:;=%]/.test(char))) return null;
     const isSpaced = name[at] === " ";
     if (isSpaced) at++;
     at += char.length;
@@ -806,7 +815,8 @@ function planetKey(name, crop) {
     key += (isSpaced ? " " : "") + (/[Il1|]/.test(char) ? (x1 - x0 > crop.capHeight * 0.22 ? "1" : "|") : char);
   }
   key = key
-    .replace(/(?<= |^)\|+(?= |$)/g, (numeral) => "i".repeat(numeral.length))
+    // No lookbehind here: Safari before 16.4 cannot load a file that has one.
+    .replace(/(^| )(\|+)(?= |$)/g, (_, before, numeral) => before + "i".repeat(numeral.length))
     .replaceAll("|", "l")
     .replace(/ - ?|- /g, " - "); // the spaces around a dash are too narrow to be read reliably
   return `planet:${key.toLowerCase()}`;

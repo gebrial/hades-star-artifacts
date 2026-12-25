@@ -312,7 +312,8 @@ async function checkPlanetNames(evalJs) {
     ["Illinois", null], // I and l look the same, and OCR is not confident enough here
     // Names that cannot be told from another one: a lost accent, a cut end and scripts OCR does not know.
     // Cyrillic can read as the Latin letters it looks like.
-    ["\u00c9lan", null, "Elan"], ["Long name...", null], ["The Extremely Long Planet Name Of Doom", null, unread],
+    ["\u00c9lan", null, "Elan"], ["Ve\u0121a", null, null], ["Ve\u011fa", null, null], ["Da\u011f", null, null],
+    ["Long name...", null], ["The Extremely Long Planet Name Of Doom", null, unread],
     ["\u0410\u0440\u0440\u0430\u043a\u0438\u0441", "planet:appakuc", null], ["\u4e2d\u56fd\u661f\u7403", null, unread], ["", null, unread],
   ]) {
     const result = await scanImage(evalJs, file, { edit: paintName(name) });
