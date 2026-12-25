@@ -252,6 +252,21 @@
     .pill-dark { background: #0e0e14; color: #f6b93b; border: 1px solid #4e3f23; }
     .pill-light { background: #eef3fb; color: #111827; }
     .pill-none { color: var(--muted); }
+    .merge-option { align-self: auto; padding-block: 6px 2px; color: var(--text); }
+    /* Struck through as well as dimmed, so a merged row does not depend on color alone. */
+    .merged-row td { opacity: 0.6; }
+    .merged-row td:first-child { text-decoration: line-through; }
+    .merged-row .also-in { opacity: 1; color: var(--muted); }
+    /* A fifth column does not fit a phone, so the note goes on a line of its own below its row. */
+    @media (max-width: 600px) {
+      .has-merges tr {
+        display: grid; align-items: center; border-bottom: 1px solid var(--border);
+        grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.95fr) minmax(0, 1.25fr) minmax(0, 1.5fr);
+      }
+      .has-merges th, .has-merges td { padding-inline: 4px; border-bottom: 0; }
+      .has-merges th:last-child, .has-merges .also-in:empty { display: none; }
+      .has-merges .also-in { grid-column: 1 / -1; padding-top: 0; overflow-wrap: anywhere; }
+    }
 
     details.debug-details { margin-top: 10px; }
     details.debug-details summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; }
@@ -362,6 +377,12 @@
       </div>
       <div id="keptSummary" class="kept-summary" role="status"></div>
       <textarea id="discordOutput" class="discord-box"></textarea>
+      <div id="mergeOption" class="hidden">
+        <label class="checkbox-label merge-option">
+          <input id="mergeOverlaps" type="checkbox" checked autocomplete="off" />
+          Merge overlapping screenshots
+        </label>
+      </div>
       <div id="reportHint" class="report-hint hidden"></div>
       <details class="result-details">
         <summary>Customize Discord post</summary>
@@ -430,7 +451,8 @@
       MAX_ARTIFACT_LEVEL,
       TYPE_EMOJI,
       POLARITY_EMOJI,
-    } from "./scanner.js?v=37";
+    } from "./scanner.js?v=39";
+    import { dedupeScanResults } from "./dedupe.js?v=5";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -446,6 +468,8 @@
     const reportHint = document.getElementById("reportHint");
     const scanWarnings = document.getElementById("scanWarnings");
     const planetResults = document.getElementById("planetResults");
+    const mergeOption = document.getElementById("mergeOption");
+    const mergeOverlapsEl = document.getElementById("mergeOverlaps");
 
     const styleEl = document.getElementById("style");
     const techEmojisEl = document.getElementById("techEmojis");
@@ -558,6 +582,8 @@
     let lastAggregated = null;
     let generatedPost = ""; // the post before any hand edits
     let lastScanResults = [];
+    let lastDedupe = null;
+    let lastDoneStatus = "";
     let qsTemplates = [];
     let isScanning = false;
     let misreadTracked = false; // count each scan's misread report once
@@ -657,6 +683,11 @@
       queuedFiles = [];
       lastAggregated = null;
       lastScanResults = [];
+      lastDedupe = null;
+      mergeOverlapsEl.checked = true;
+      mergeOption.classList.add("hidden");
+      scanWarnings.replaceChildren();
+      planetResults.replaceChildren();
       renderThumbs();
       resultSection.classList.add("hidden");
       reportHint.classList.add("hidden");
@@ -834,6 +865,31 @@
       reformat();
     });
 
+    // With nothing to merge there is no checkbox to see, so a choice made for an earlier scan does not apply.
+    const isMerging = () => mergeOverlapsEl.checked || !lastDedupe.merges.length;
+
+    /** Show the last scan with or without merging. Returns the artifact total. */
+    function showResults() {
+      const shown = isMerging() ? lastDedupe.results : lastScanResults;
+      lastAggregated = aggregateArtifacts(shown);
+      const total = lastAggregated.reduce((a, b) => a + b.qty, 0);
+      mergeOption.classList.toggle("hidden", !lastDedupe.merges.length);
+      reformat();
+      renderPlanets(lastScanResults);
+      const merged = isMerging() ? lastDedupe.merges.length : 0;
+      lastDoneStatus = `Done — found ${total} artifact(s) across ${lastScanResults.length} screenshot(s).` +
+        (merged ? ` Merged ${merged} repeat(s).` : "");
+      return total;
+    }
+
+    mergeOverlapsEl.addEventListener("change", () => {
+      if (!lastDedupe) return;
+      // Leave the status alone if it has moved on, for example to a running scan.
+      const isStatusCurrent = statusEl.textContent === lastDoneStatus;
+      showResults();
+      if (isStatusCurrent) statusEl.textContent = lastDoneStatus;
+    });
+
     async function trackUsage(event, data) {
       try {
         // The tracker script loads alongside the page, so early events wait for it
@@ -849,9 +905,8 @@
     // Only fixed categories: r.planet can hold text read from the screenshot, so it is never sent
     function scannedScreen(results) {
       const screens = new Set(results.filter((r) => r.count > 0).map((r) => {
-        if (r.planet === "Artifact Storage Station") return "storage";
-        if (r.planet === "Artifact Container") return "container";
-        return "shipments";
+        if (r.locationKey === "container") return "container";
+        return r.artifacts.some((a) => a.col !== undefined) ? "storage" : "shipments"; // only cards have columns
       }));
       if (!screens.size) return "unknown";
       return screens.size > 1 ? "mixed" : [...screens][0];
@@ -888,13 +943,12 @@
         const durationS = Math.round((performance.now() - startedAt) / 100) / 10;
         lastScanResults = results;
         misreadTracked = false;
-        lastAggregated = aggregateArtifacts(results);
-        const total = lastAggregated.reduce((a, b) => a + b.qty, 0);
-        reformat();
-        renderPlanets(results);
+        lastDedupe = dedupeScanResults(results);
+        planetResults.replaceChildren();
+        const total = showResults();
         reportHint.classList.add("hidden");
         resultSection.classList.remove("hidden");
-        statusEl.textContent = `Done — found ${total} artifact(s) across ${results.length} screenshot(s).`;
+        statusEl.textContent = lastDoneStatus;
         void trackUsage("scan_outcome", {
           result: total > 0 ? "artifacts_found" : "no_artifacts",
           screen: scannedScreen(results),
@@ -920,41 +974,68 @@
         .replace(/"/g, "&quot;");
     }
 
+    function screenshotName(index) {
+      const { filename } = lastScanResults[index];
+      const isUnique = lastScanResults.filter((r) => r.filename === filename).length === 1;
+      return isUnique ? filename : `${filename} (screenshot ${index + 1})`;
+    }
+
+    function addWarning(text) {
+      const warning = document.createElement("div");
+      warning.className = "status error";
+      warning.textContent = text;
+      scanWarnings.appendChild(warning);
+    }
+
     function renderPlanets(files) {
+      // Switching the merge option renders again, so keep open verification screenshots open.
+      const openCards = new Set(Array.from(planetResults.children)
+        .flatMap((card, i) => (card.querySelector(".debug-details[open]") ? [i] : [])));
+      const mergeOf = new Map(isMerging() ? lastDedupe.merges.map((m) => [`${m.result}:${m.artifact}`, m]) : []);
       scanWarnings.replaceChildren();
       planetResults.replaceChildren();
-      for (const f of files) {
+      for (const [index, f] of files.entries()) {
         const card = document.createElement("div");
         card.className = "planet-card";
+        const merged = f.artifacts.map((_, i) => mergeOf.get(`${index}:${i}`));
+        // An artifact that stays may have taken a clearer reading from its repeat.
+        const kept = isMerging() ? lastDedupe.results[index].artifacts.values() : null;
+        const rows = f.artifacts.map((a, i) => (kept && !merged[i] ? kept.next().value : a));
+        const mergedCount = merged.filter(Boolean).length;
+        const unreadLevels = rows.filter((a, i) => !merged[i] && !a.level).length;
+        if (unreadLevels) {
+          addWarning(`${f.filename}: The level of ${unreadLevels} artifact(s) could not be read, often because the card is cut off. ` +
+            "They are listed under Other. Add a screenshot that shows them in full.");
+        }
+        const mergedNote = mergedCount ? `, ${mergedCount} merged` : "";
         card.innerHTML = `
           <div class="planet-head">
             <div class="planet-title">${escapeHtml(f.planet || f.filename)}</div>
-            <div class="planet-meta">${escapeHtml(f.filename)} • ${f.count} artifact(s)</div>
+            <div class="planet-meta">${escapeHtml(f.filename)} • ${f.count} artifact(s)${mergedNote}</div>
           </div>
         `;
         if (!f.artifacts.length) {
-          const warning = document.createElement("div");
-          warning.className = "status error";
-          warning.textContent = `${f.filename}: No artifacts detected in this screenshot.`;
-          scanWarnings.appendChild(warning);
-          if (!f.debugImage) continue;
+          addWarning(`${f.filename}: No artifacts detected in this screenshot.`);
         } else {
           const table = document.createElement("table");
+          table.classList.toggle("has-merges", mergedCount > 0);
           table.innerHTML = `
-            <thead><tr><th>Type</th><th>Level</th><th>Boost</th><th>QS Tech</th></tr></thead>
+            <thead><tr><th>Type</th><th>Level</th><th>Boost</th><th>QS Tech</th>${mergedCount ? "<th>Merged</th>" : ""}</tr></thead>
             <tbody>
-              ${f.artifacts.map((a) => {
+              ${rows.map((a, i) => {
+                const alsoIn = merged[i] ? `also in ${escapeHtml(screenshotName(merged[i].into))}` : "";
                 let qsHtml = `<span class="pill-none">—</span>`;
                 if (a.qs_polarity) {
                   const cls = a.qs_polarity === "Light" ? "pill-light" : "pill-dark";
                   qsHtml = `<span class="pill ${cls}">${escapeHtml(a.qs_polarity)} QS: ${escapeHtml(a.qs_tech || "Unknown")}</span>`;
                 }
                 return `
-                  <tr>
+                  <tr${merged[i] ? ' class="merged-row"' : ""}>
                     <td>${escapeHtml(a.type)}</td>
-                    <td>Lvl ${a.level}</td>
-                    <td><span class="pill pill-boost">+${a.boost_pct}%</span></td>
+                    <td>Lvl ${a.level || "?"}</td>
+                    <td><span class="pill pill-boost">+${a.boost_pct || "?"}%</span></td>
                     <td>${qsHtml}</td>
+                    ${mergedCount ? `<td class="also-in">${alsoIn}</td>` : ""}
                   </tr>
                 `;
               }).join("")}
@@ -965,11 +1046,13 @@
         if (f.debugImage) {
           const det = document.createElement("details");
           det.className = "debug-details";
+          det.open = openCards.has(index);
           det.innerHTML = `<summary>Show annotated verification screenshot</summary><img src="${f.debugImage}" alt="Verification overlay" />`;
           card.appendChild(det);
         }
         planetResults.appendChild(card);
       }
+      if (isMerging()) lastDedupe.warnings.forEach(addWarning);
     }
 
     async function copyToClipboard(text, fallbackTextarea = null) {
@@ -1004,21 +1087,26 @@
       const lines = [
         "HS Artifact Scanner — Misread Report",
         `Browser: ${navigator.userAgent}`,
+        `Merge overlapping screenshots: ${isMerging() ? "on" : "off"} (${lastDedupe.merges.length} repeat(s) found)`,
       ];
-      for (const r of results) {
+      const mergeOf = new Map(lastDedupe.merges.map((m) => [`${m.result}:${m.artifact}`, m]));
+      for (const [index, r] of results.entries()) {
         const dims = r.width && r.height ? `${r.width}x${r.height}` : "unknown size";
-        lines.push(`\n[${r.filename}] (${dims}) — ${r.planet || "Unknown screen"} (${r.count} found)`);
+        lines.push(`\n[${r.filename}] (${dims}) — ${r.planet || "Unknown screen"} (${r.count} found${r.total ? `, total ${r.total.used}/${r.total.capacity} ${r.total.unit}` : ""})`);
         if (!r.artifacts.length) {
           lines.push("  (no artifacts detected)");
         } else {
-          for (const a of r.artifacts) {
+          for (const [i, a] of r.artifacts.entries()) {
+            const merge = mergeOf.get(`${index}:${i}`);
+            const repeat = merge ? ` | repeat of ${screenshotName(merge.into)} row ${merge.intoArtifact + 1}` : "";
             const qs = a.qs_polarity
               ? ` | ${a.qs_polarity} QS: ${a.qs_tech || "Unknown"}${a.qs_match_score != null ? ` (${a.qs_match_score})` : ""}`
               : "";
-            lines.push(`  - ${a.type} Lvl ${a.level} +${a.boost_pct}%${qs}`);
+            lines.push(`  - ${a.type} Lvl ${a.level || "?"} +${a.boost_pct || "?"}%${qs}${repeat}`);
           }
         }
       }
+      if (isMerging()) for (const warning of lastDedupe.warnings) lines.push(`\n! ${warning}`);
       return "```\n" + lines.join("\n") + "\n```\nExpected: (describe what was misread + attach screenshot)";
     }
 

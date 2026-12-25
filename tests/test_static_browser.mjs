@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { checkDedupe } from "./test_dedupe.mjs";
 
 const BASE_URL = process.argv[2] || "http://localhost:8080/";
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
@@ -80,8 +81,597 @@ async function waitForPageTarget() {
   throw new Error("Timed out waiting for Chrome DevTools target");
 }
 
+/**
+ * Scan an image directly and return the raw result. `edit` is the body of a function (context, canvas)
+ * that changes the picture first, and `crop` is the [x, y, width, height] to keep.
+ */
+async function scanImage(evalJs, file, { edit = "", crop = null, scale = 1 } = {}) {
+  const png = fs.readFileSync(file).toString("base64");
+  return evalJs(`
+    (async () => {
+      const src = document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0];
+      const { loadQsTemplates, scanScreenshotFile } = await import("./" + src);
+      const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
+      const full = document.createElement("canvas");
+      full.width = bitmap.width;
+      full.height = bitmap.height;
+      const context = full.getContext("2d");
+      context.drawImage(bitmap, 0, 0);
+      ((context, canvas) => { ${edit} })(context, full);
+      const [x, y, w, h] = ${JSON.stringify(crop)} || [0, 0, full.width, full.height];
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(w * ${scale});
+      canvas.height = Math.round(h * ${scale});
+      canvas.getContext("2d").drawImage(full, x, y, w, h, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      return scanScreenshotFile(new File([blob], "test.png", { type: "image/png" }), await loadQsTemplates("qs_icons"), {
+        includeDebug: false,
+      });
+    })()
+  `);
+}
+
+async function checkHeadersAndUncertainty(evalJs) {
+  const failures = [];
+  const expect = (label, actual, expected) => {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      failures.push(`${label}:\n  expected: ${JSON.stringify(expected)}\n  actual:   ${JSON.stringify(actual)}`);
+    }
+  };
+  const fixture = (name) => path.join(PROJECT_ROOT, "tests", "fixtures", name);
+  const sample = (name) => path.join(PROJECT_ROOT, "samples", name);
+  const header = (r) => [r.planet, r.locationRead, r.locationKey, r.total && `${r.total.used}/${r.total.capacity} ${r.total.unit}`];
+  const cards = (r, ...fields) => r.artifacts.map((a) => fields.map((field) => a[field]));
+  const uncertain = (r) => r.artifacts.map((a) => a.uncertain.join("+"));
+
+  // Name, location flag and key, and total for every image, as seen in the picture.
+  const noTitle = ["Artifact cards (title not visible)", false, null, null];
+  const noPlanet = ["Shipments (planet name not read)", false, null, null];
+  const storage = (total) => ["Artifact Storage Station", true, "storage-station", total];
+  const planet = (name, total) => [name, true, `planet:${name.toLowerCase()}`, total];
+  const images = {
+    [sample("23303_gauss_1.png")]: [planet("1f - Gauss I", "88/130 tons"), ["", "", ""]],
+    [sample("23304_arrakis_1.png")]: [planet("1a - Arrakis I", "88/130 tons"), ["", "", ""]],
+    [sample("23305_arrakis.png")]: [planet("1a - Arrakis", "112/130 tons"), ["", "", "", "", "", ""]],
+    [sample("23306_research_station.png")]: [["Research Station", true, "research-station", null], []],
+    [sample("23309_storage_station.png")]: [storage("4/8 count"), ["", "", "", ""]],
+    // The bottom row is cut off below its hexagons, so its levels come from the orb ring.
+    [sample("23311_storage_scrolled.png")]: [storage("6/8 count"), ["", "", "", "", "level", "level"]],
+    [fixture("stacked-shipments.png")]: [noPlanet, ["", ""]],
+    [fixture("shipments-panel.png")]: [planet("1a - Arrakis", "80/130 tons"), ["", ""]],
+    [fixture("desktop-shipments.png")]: [planet("1a - Arrakis", "80/130 tons"), ["", ""]],
+    [fixture("timed-artifact-cards.png")]: [noTitle, ["level", "level", "level"]],
+    [fixture("artifact-container.png")]: [["Artifact Container", true, "container", null], Array(8).fill("")],
+  };
+  for (const name of ["desktop-storage.png", "desktop-storage-second-view.png", "desktop-storage-third-view.png"]) {
+    images[fixture(name)] = [storage("8/8 count"), ["", "", "", "", "level", "level", "level", "level"]];
+  }
+  // The last card of these two is in the Carried Artifacts section, which the total leaves out. Its level
+  // square is too small to read. So are two of the squares in the scrolled view, but nothing is cut off.
+  images[fixture("desktop-storage-social-panel.png")] = [
+    storage("8/8 count"), ["", "", "", "", "level", "level", "level", "level", "level"],
+    { clipped: [4, 5, 6, 7], carried: [8] },
+  ];
+  images[fixture("desktop-storage-scrolled-qs.png")] = [
+    storage("8/8 count"), ["level", "", "", "level", "level"], { clipped: [], carried: [4] },
+  ];
+  const indexesOf = (r, field) => r.artifacts.flatMap((a, i) => (a[field] ? [i] : []));
+  for (const [file, [expectedHeader, expectedUncertain, sections = {}]] of Object.entries(images)) {
+    if (!fs.existsSync(file)) continue;
+    const name = path.basename(file);
+    const result = await scanImage(evalJs, file);
+    console.log(`HEADER ${name}: ${JSON.stringify(header(result))}`);
+    expect(`Header of ${name}`, header(result), expectedHeader);
+    expect(`Uncertain fields of ${name}`, uncertain(result), expectedUncertain);
+    const partlyHidden = expectedUncertain.flatMap((fields, i) => (fields && result.locationRead ? [i] : []));
+    expect(`Clipped cards of ${name}`, indexesOf(result, "clipped"), sections.clipped || partlyHidden);
+    expect(`Carried cards of ${name}`, indexesOf(result, "carried"), sections.carried || []);
+    expect(`Hidden cards of ${name}`, result.hiddenCards.length, 0);
+  }
+
+  // Grid and list positions.
+  const grid = [0, 1].flatMap((row) => [0, 1, 2, 3].map((col) => [row, col]));
+  expect("Card positions", cards(await scanImage(evalJs, fixture("artifact-container.png")), "row", "col"), grid);
+  if (fs.existsSync(sample("23305_arrakis.png"))) {
+    // Hide the second shipment's text. The rows after it keep their place in the list.
+    const missed = await scanImage(evalJs, sample("23305_arrakis.png"), {
+      edit: 'context.fillStyle = "#1b1f22"; context.fillRect(140, 670, 220, 85);',
+    });
+    expect("Shipment rows around a missed one", cards(missed, "row", "level", "tons"),
+      [[0, 9, 8], [2, 9, 8], [3, 10, 20], [4, 10, 20], [5, 11, 40]]);
+  }
+
+  // A trailing I, II or III makes a different planet. Shift the name left and draw the strokes.
+  for (const [numeral, shift] of [["I", 7], ["II", 11], ["III", 14]]) {
+    const result = await scanImage(evalJs, fixture("shipments-panel.png"), {
+      edit: `
+        const name = context.getImageData(245, 78, 120, 30);
+        const [r, g, b] = context.getImageData(240, 90, 1, 1).data;
+        context.fillStyle = "rgb(" + [r, g, b] + ")";
+        context.fillRect(225, 78, 160, 30);
+        context.putImageData(name, 245 - ${shift}, 78);
+        context.fillStyle = "#5b8597";
+        for (let i = 0; i < ${numeral.length}; i++) context.fillRect(366 - ${shift} + i * 6, 84, 2, 17);
+      `,
+    });
+    expect(`Planet with numeral ${numeral}`, header(result), planet(`1a - Arrakis ${numeral}`, "80/130 tons"));
+  }
+
+  // Unreadable headers give null, not a guess. What is left of a partly covered name could be a name too.
+  const fillPanel = (x, y, w, h) => `context.fillStyle = "#21323a"; context.fillRect(${[x, y, w, h]});`;
+  const nameHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(225, 78, 160, 30) });
+  expect("Covered planet name", header(nameHidden), ["Shipments (planet name not read)", false, null, "80/130 tons"]);
+  const totalHidden = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(393, 103, 20, 20) });
+  expect("Partly covered tonnage", header(totalHidden), planet("1a - Arrakis", null));
+  const barMismatch = await scanImage(evalJs, fixture("shipments-panel.png"), {
+    edit: 'context.drawImage(canvas, 230, 110, 20, 6, 310, 110, 60, 6);',
+  });
+  expect("Tonnage that contradicts its bar", header(barMismatch), planet("1a - Arrakis", null));
+
+  // Without its title a panel of cards is not known to be the Storage Station.
+  const container = fixture("artifact-container.png");
+  const allLevel11 = Array(8).fill([11, 358]);
+  for (const top of [90, 170]) {
+    const result = await scanImage(evalJs, container, { crop: [0, top, 613, 768 - top] });
+    expect(`Container without its title, cropped at ${top}`, header(result), noTitle);
+    expect(`Cards of the container cropped at ${top}`, cards(result, "level", "boost_pct"), allLevel11);
+  }
+  const popupOnly = await scanImage(evalJs, fixture("desktop-storage.png"), { edit: fillPanel(145, 250, 245, 35) });
+  expect("PC popup is not the panel title", header(popupOnly).slice(0, 3), noTitle.slice(0, 3));
+
+  // Cover the second row at different heights, the way the game's own controls do.
+  const desktopTypes = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"];
+  const covers = {
+    game: (y) => `context.drawImage(canvas, 104, 555, 330, 100, 104, ${y}, 330, 100);`,
+    plain: (y) => `context.fillStyle = "#c6b0ff"; context.fillRect(104, ${y}, 330, 200);`,
+  };
+  for (const [kind, cover] of Object.entries(covers)) {
+    for (const scale of [1, 0.9]) {
+      for (const y of [490, 512]) {
+        const result = await scanImage(evalJs, fixture("desktop-storage.png"), { edit: cover(y), scale });
+        const label = `Desktop row two with only its pills visible (${kind} cover at ${y}, x${scale})`;
+        expect(label, cards(result, "type", "level", "row"), desktopTypes.slice(0, 4).map((type) => [type, 11, 0]));
+        expect(`${label}, hidden cards`, result.hiddenCards.map((c) => [c.row, c.col]), grid.slice(4));
+      }
+      const result = await scanImage(evalJs, fixture("desktop-storage.png"), { edit: cover(536), scale });
+      const label = `Desktop row two cut through its hexagons (${kind} cover, x${scale})`;
+      expect(label, cards(result, "type", "level", "boost_pct", "row", "clipped"),
+        desktopTypes.map((type, i) => [type, i < 4 ? 11 : 0, 358, i < 4 ? 0 : 1, i >= 4]));
+      // At 0.9 scale the level squares are 10 pixels wide, so the first row may also rely on its rings.
+      expect(`${label}, uncertain fields`, uncertain(result).slice(scale < 1 ? 4 : 0),
+        [...(scale < 1 ? [] : ["", "", "", ""]), "level", "level", "level", "level"]);
+      expect(`${label}, header`, header(result), storage("8/8 count"));
+    }
+  }
+
+  // Levels 9 and 10 with the squares covered come from the rings, and a cut ring gives no level.
+  const phoneStorage = sample("23309_storage_station.png");
+  for (const [y, scale, levels] of [[776, 1, [10, 9, 9, 10]], [776, 0.75, [10, 9, 9, 10]], [776, 1.5, [10, 9, 9, 10]],
+    [790, 1, [10, 9, 9, 10]], [740, 1, [0, 0, 0, 0]], [740, 1.5, [0, 0, 0, 0]]]) {
+    const result = await scanImage(evalJs, phoneStorage, {
+      edit: `context.fillStyle = "#c6b0ff"; context.fillRect(0, ${y}, canvas.width, canvas.height);`, scale,
+    });
+    const label = `Storage row covered from ${y} (x${scale})`;
+    expect(label, cards(result, "type", "level"), ["Shield", "Drone", "Combat", "Combat"].map((type, i) => [type, levels[i]]));
+    expect(`${label}, uncertain fields`, uncertain(result), Array(4).fill("level"));
+  }
+
+  // Levels of whole rows at other screen sizes.
+  for (const scale of [0.75, 0.9, 1.25, 1.5]) {
+    const result = await scanImage(evalJs, phoneStorage, { scale });
+    expect(`Storage levels at x${scale}`, cards(result, "level"), [[10], [9], [9], [10]]);
+    expect(`Uncertain storage fields at x${scale}`, uncertain(result), ["", "", "", ""]);
+  }
+  for (const scale of [0.85, 0.9, 1.25]) {
+    const result = await scanImage(evalJs, fixture("desktop-storage.png"), { scale });
+    expect(`Desktop storage levels at x${scale}`, cards(result, "level"), Array(8).fill([11]));
+  }
+
+  // Timer cards cut above the bottom of their ring.
+  const timedCut = await scanImage(evalJs, fixture("timed-artifact-cards.png"), { crop: [0, 0, 421, 125] });
+  expect("Timer cards cut through their hexagons", cards(timedCut, "type", "level"), [["Drone", 0], ["Shield", 0], ["Shield", 0]]);
+
+  // A row scrolled halfway under the panel header, and a shipment behind the panel footer.
+  const topCut = await scanImage(evalJs, container, { edit: fillPanel(30, 160, 550, 40) });
+  expect("Cards with cut boost pills", cards(topCut, "level", "boost_pct"),
+    Array.from({ length: 8 }, (_, i) => [11, i < 4 ? 0 : 358]));
+  expect("Uncertain fields of cards with cut boost pills", uncertain(topCut), Array.from({ length: 8 }, (_, i) => (i < 4 ? "boost" : "")));
+  const footer = await scanImage(evalJs, fixture("shipments-panel.png"), { edit: fillPanel(20, 372, 570, 60) });
+  expect("Shipment with a cut boost pill", cards(footer, "type", "level", "boost_pct", "clipped"),
+    [["Transport", 11, 358, false], ["Transport", 11, 0, true]]);
+
+  if (failures.length) throw new Error("Header and uncertainty assertions failed:\n" + failures.join("\n"));
+}
+
+/** An edit that paints a planet name over the one in a phone Shipments screenshot. */
+const paintName = (name) => `
+  context.drawImage(canvas, 180, 310, 504, 14, 180, 324, 504, 48); // panel background over the old name
+  context.fillStyle = "rgb(98, 143, 163)";
+  context.font = "30px Arial";
+  context.textAlign = "center";
+  context.fillText(${JSON.stringify(name)}, 432, 359);
+`;
+
+/** Players can give a planet any name. The label shows it, and the key decides what may be merged. */
+async function checkPlanetNames(evalJs) {
+  const file = path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png");
+  if (!fs.existsSync(file)) return;
+  const unread = "Shipments (planet name not read)";
+  const failures = [];
+  for (const [name, key = `planet:${name.toLowerCase()}`, label = name] of [
+    ["Homeworld"], ["luna"], ["Base 42"], ["X-17/b"], ["The Great Hydrogen Farm"], ["42"], ["1"], ["Terra"],
+    ["Kepler-186f"], ["Bob's Mill"], ["rarity Type AVA"],
+    // One character, space or dot more makes another planet.
+    ["Arrakis"], ["Arrakis I"], ["Arrakis II"], ["Arrakis III"], ["Arrakis 1"], ["Arrakis 11"], ["Arrakis 111"],
+    ["Arrakis 1 1"], ["Arrakis1"], ["Arrakis."],
+    ["Ali"], ["All"],
+    ["Illinois", null], // I and l look the same, and OCR is not confident enough here
+    // Names that cannot be told from another one: a lost accent, a cut end and scripts OCR does not know.
+    ["\u00c9lan", null, "Elan"], ["Long name...", null], ["The Extremely Long Planet Name Of Doom", null, null],
+    ["\u0410\u0440\u0440\u0430\u043a\u0438\u0441", null, null], ["\u4e2d\u56fd\u661f\u7403", null, unread], ["", null, unread],
+  ]) {
+    const result = await scanImage(evalJs, file, { edit: paintName(name) });
+    console.log(`PLANET ${JSON.stringify(name)} -> ${JSON.stringify(result.planet)} -> ${JSON.stringify(result.locationKey)}`);
+    // A null label is one that is known to be wrong but harmless.
+    if (result.locationKey !== key || (label !== null && result.planet !== label)) failures.push(name);
+  }
+  if (failures.length) throw new Error(`Wrong label or key for planets: ${JSON.stringify(failures)}`);
+}
+
+/** What the page shows about the last scan. */
+const PAGE_STATE = `
+  (() => {
+    const byId = (id) => document.getElementById(id);
+    return {
+      status: byId("status").textContent,
+      total: Number(byId("totalCount").textContent),
+      kept: byId("keptSummary").textContent,
+      post: byId("discordOutput").value,
+      isOptionVisible: byId("mergeOption").checkVisibility(),
+      isChecked: byId("mergeOverlaps").checked,
+      warnings: Array.from(byId("scanWarnings").children, (el) => el.textContent),
+      cards: Array.from(document.querySelectorAll(".planet-card"), (card) => ({
+        meta: card.querySelector(".planet-meta").textContent,
+        rows: card.querySelectorAll("tbody tr").length,
+        alsoIn: Array.from(card.querySelectorAll("tr.merged-row .also-in"), (td) => td.textContent),
+      })),
+    };
+  })()
+`;
+
+const sumOf = (cards, count) => cards.reduce((sum, card) => sum + count(card), 0);
+
+function assertEqual(label, actual, expected) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`${label}:\n  expected: ${JSON.stringify(expected)}\n  actual:   ${JSON.stringify(actual)}`);
+  }
+}
+
+/** Switch merging off and on again with all samples and fixtures scanned together. */
+async function checkMergedSamples(evalJs) {
+  // Reading the page in the same task as the click shows that nothing is scanned again.
+  const toggle = `document.getElementById("mergeOverlaps").click()`;
+  const on = await evalJs(PAGE_STATE);
+  await evalJs(`document.querySelectorAll(".debug-details")[1].open = true`);
+  const off = await evalJs(`${toggle}; ${PAGE_STATE}`);
+  const isDetailsOpen = await evalJs(`document.querySelectorAll(".debug-details")[1].open`);
+  const again = await evalJs(`${toggle}; ${PAGE_STATE}`);
+  await evalJs(`document.querySelectorAll(".debug-details")[1].open = false`);
+  console.log(`MERGED COUNTS: ${on.total} with merging, ${off.total} without`);
+  console.log("MERGE WARNINGS:", JSON.stringify(on.warnings));
+
+  const rows = sumOf(on.cards, (card) => card.rows);
+  const merged = sumOf(on.cards, (card) => card.alsoIn.length);
+  assertEqual("Merge option on", [on.isOptionVisible, on.isChecked], [true, true]);
+  assertEqual("Merge option off", [off.isOptionVisible, off.isChecked], [true, false]);
+  // The fixtures alone show 2 + 2 Shipments, 8 + 9 stored, 1 carried, 3 + 8 other cards.
+  const expectedOn = missingSamples.size === 0 ? 51 : missingSamples.size === OPTIONAL_SAMPLES.length ? 33 : on.total;
+  assertEqual("Artifacts with merging", [on.total, rows - merged], [expectedOn, expectedOn]);
+  assertEqual("Artifacts without merging", [off.total, sumOf(off.cards, (card) => card.alsoIn.length)], [rows, 0]);
+  const done = (state) => `Done \u2014 found ${state.total} artifact(s) across ${SAMPLES.length} screenshot(s).`;
+  assertEqual("Status with merging", on.status, `${done(on)} Merged ${merged} repeat(s).`);
+  assertEqual("Status without merging", off.status, done(off));
+  for (const state of [on, off]) {
+    if (!state.post.includes(`WTS Artifacts (${state.total})`)) throw new Error("Wrong total in the post:\n" + state.post);
+  }
+  assertEqual("Warnings without merging", off.warnings, []);
+  if (!isDetailsOpen) throw new Error("Switching merging closed an open verification screenshot");
+  assertEqual("Page after switching merging off and on", again, on);
+
+  // Picks hold back the same artifacts either way, counted once or in every screenshot.
+  await evalJs(`document.querySelector('.pick[data-key="Transport"]').click()`);
+  const pickedOn = await evalJs(PAGE_STATE);
+  const pickedOff = await evalJs(`${toggle}; ${PAGE_STATE}`);
+  await evalJs(`${toggle}; document.getElementById("clearPicksBtn").click()`);
+  for (const [picked, all, held] of [[pickedOn, on, 4], [pickedOff, off, 6]]) {
+    assertEqual("Transports looked for", [picked.total, picked.kept, picked.status],
+      [all.total - held, `Keeping ${held} artifacts you are looking for out of this post.`, all.status]);
+    if (!picked.post.includes(`WTS Artifacts (${picked.total})`) || !picked.post.endsWith("**WTB**\n• 🟡 **Transport**")) {
+      throw new Error("Wrong post with a pick:\n" + picked.post);
+    }
+  }
+  assertEqual("Page after clearing the pick", await evalJs(PAGE_STATE), on);
+}
+
+/** Upload edited pictures through the page, scan them and return what it shows. */
+async function scanInPage(evalJs, shots) {
+  const files = shots.map(({ name, file, edit = null }) => ({
+    name, edit, png: fs.readFileSync(file).toString("base64"),
+  }));
+  await evalJs(`
+    (async () => {
+      document.getElementById("clearBtn").click();
+      const upload = new DataTransfer();
+      for (const { name, edit, png } of ${JSON.stringify(files)}) {
+        let blob = await (await fetch("data:image/png;base64," + png)).blob();
+        if (edit) {
+          const bitmap = await createImageBitmap(blob);
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const context = canvas.getContext("2d");
+          context.drawImage(bitmap, 0, 0);
+          new Function("context", "canvas", edit)(context, canvas);
+          blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        }
+        upload.items.add(new File([blob], name, { type: "image/png" }));
+      }
+      const fileInput = document.getElementById("fileInput");
+      fileInput.files = upload.files;
+      fileInput.dispatchEvent(new Event("change"));
+      document.getElementById("scanBtn").click();
+    })()
+  `);
+  for (let i = 0; i < 160; i++) {
+    const state = await evalJs(PAGE_STATE);
+    if (state.status.startsWith("Done")) return state;
+    if (state.status.startsWith("Scan failed")) break;
+    await sleep(250);
+  }
+  throw new Error("Scan did not finish: " + (await evalJs(PAGE_STATE)).status);
+}
+
+/** An edit that draws the scrollbar of a phone Shipments list, or none when `offset` is null. */
+const paintShipmentsBar = (offset, rowCount) => {
+  const [top, bottom, pitch, padding] = [479, 1344, 140, 8];
+  const view = bottom - top;
+  const list = rowCount * pitch + padding;
+  return `
+    context.drawImage(canvas, 836, 586, 9, 760, 825, 586, 9, 760);
+    ${offset === null ? "" : `
+      context.fillStyle = "rgb(160, 229, 255)";
+      context.beginPath();
+      context.roundRect(827, ${top + (offset / list) * view}, 7, ${(view * view) / list}, 3.5);
+      context.fill();
+    `}
+  `;
+};
+
+/** What the scrollbar says about the place of the first artifact, and how long the list is. */
+async function checkScrollbars(evalJs) {
+  const failures = [];
+  const expect = async (label, file, options, expected) => {
+    const { scroll } = await scanImage(evalJs, file, options);
+    const actual = scroll && [scroll.firstRow, scroll.rowCount];
+    console.log(`SCROLL ${label}: ${JSON.stringify(actual)}`);
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  };
+  const fixture = (name) => path.join(PROJECT_ROOT, "tests", "fixtures", name);
+  const sample = (name) => path.join(PROJECT_ROOT, "samples", name);
+  const files = {
+    [fixture("storage-scrolled-top.png")]: [0, 3],
+    [fixture("storage-scrolled-middle.png")]: [1, 3],
+    [fixture("storage-scrolled-bottom.png")]: [2, 3],
+    [fixture("desktop-storage.png")]: [0, 2],
+    [fixture("desktop-storage-second-view.png")]: [0, 2],
+    [fixture("desktop-storage-third-view.png")]: [0, 2],
+    [fixture("desktop-storage-social-panel.png")]: [0, 2],
+    [fixture("desktop-storage-scrolled-qs.png")]: [1, 2],
+    [fixture("artifact-container.png")]: null,
+    [fixture("desktop-shipments.png")]: null,
+    [fixture("shipments-panel.png")]: null,
+    [fixture("shipments-selected.png")]: null,
+    [sample("23303_gauss_1.png")]: null,
+    [sample("23304_arrakis_1.png")]: null,
+    [sample("23305_arrakis.png")]: [1, 7],
+    [sample("23306_research_station.png")]: null,
+    [sample("23309_storage_station.png")]: [0, 2],
+    [sample("23311_storage_scrolled.png")]: [0, 2],
+  };
+  for (const [file, expected] of Object.entries(files)) {
+    if (fs.existsSync(file)) await expect(path.basename(file), file, {}, expected);
+  }
+  for (const scale of [0.75, 1.25]) {
+    await expect(`Phone storage at x${scale}`, fixture("storage-scrolled-middle.png"), { scale }, [1, 3]);
+  }
+  // A thumb that contradicts the cards, or that is not whole, gives no place.
+  const middle = fixture("storage-scrolled-middle.png");
+  const hide = (y, h) => ({ edit: `context.fillStyle = "#2b373d"; context.fillRect(802, ${y}, 9, ${h});` });
+  await expect("Thumb cut short", middle, hide(960, 60), null);
+  await expect("Thumb in two parts", middle, hide(850, 10), null);
+  await expect("Thumb half a row off", middle, { edit: "context.drawImage(canvas, 802, 690, 9, 330, 802, 600, 9, 330); context.fillStyle = '#2b373d'; context.fillRect(802, 927, 9, 95);" }, null);
+  if (failures.length) throw new Error("Wrong scrollbar readings:\n" + failures.join("\n"));
+}
+
+/** Three views of a storage of ten Shields and Weapons. The last one hides the pills of the second row. */
+async function checkScrolledStorage(evalJs) {
+  const [top, middle, bottom] = ["top", "middle", "bottom"].map((name) =>
+    ({ name: `${name}.png`, file: path.join(PROJECT_ROOT, "tests", "fixtures", `storage-scrolled-${name}.png`) }));
+  for (const [shots, total, all, warning] of [
+    // The last row of the middle view is cut off too high to show its level.
+    [[top, bottom], 10, 10], [[bottom, top], 10, 10],
+    [[top, middle], 10, 14, /middle\.png: The level of 2 artifact\(s\) could not be read/],
+    [[middle, top], 10, 14, /middle\.png: The level of 2 artifact\(s\) could not be read/],
+    [[top, middle, bottom], 10, 16], [[bottom, middle, top], 10, 16], [[middle, bottom, top], 10, 16],
+    [[middle, bottom], 6, 8, /4 artifacts may be missing.*in row 1 of the list/],
+  ]) {
+    const label = `Storage views ${shots.map(({ name }) => name).join(" + ")}`;
+    const state = await scanInPage(evalJs, shots);
+    console.log(`${label}: ${state.total}, ${JSON.stringify(state.warnings)}`);
+    const off = await evalJs(`document.getElementById("mergeOverlaps").click(); ${PAGE_STATE}`);
+    assertEqual(label, [state.total, off.total, state.warnings.length], [total, all, warning ? 1 : 0]);
+    if (warning && !warning.test(state.warnings[0])) throw new Error(`${label}: wrong warning ${state.warnings[0]}`);
+  }
+}
+
+async function checkMergeOption(evalJs, send) {
+  const fixture = (name) => path.join(PROJECT_ROOT, "tests", "fixtures", name);
+  await evalJs(`
+    document.getElementById("planetResults").closest("details").open = true;
+    document.getElementById("clearPicksBtn").click();
+  `);
+
+  // A container of three rows, seen as rows 1-2 and rows 2-3. The second view moves row 2 to the top
+  // and puts the first row, with its first card replaced by a Miner, below it.
+  const container = fixture("artifact-container.png");
+  const scrolled = [
+    { name: "top.png", file: container },
+    {
+      name: "bottom.png",
+      file: container,
+      edit: `
+        const [first, second] = [185, 442].map((y) => context.getImageData(30, y, 550, 235));
+        context.putImageData(second, 30, 185);
+        context.putImageData(first, 30, 442);
+        context.drawImage(canvas, 455, 442, 124, 235, 37, 442, 124, 235);
+      `,
+    },
+  ];
+  for (const shots of [scrolled, [...scrolled].reverse()]) {
+    const state = await scanInPage(evalJs, shots);
+    assertEqual("Scrolled container", [state.total, sumOf(state.cards, (card) => card.alsoIn.length)], [12, 4]);
+    if (state.warnings.length !== 1 || !/Artifact Container: .*no total confirms/.test(state.warnings[0])) {
+      throw new Error("Expected one warning about the container: " + JSON.stringify(state.warnings));
+    }
+  }
+
+  // On a phone the notes stay inside their card.
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, deviceScaleFactor: 2, mobile: true });
+  const narrow = await evalJs(`
+    ({
+      page: document.documentElement.scrollWidth,
+      outside: Array.from(document.querySelectorAll(".planet-card td, .planet-card th"))
+        .filter((el) => el.getBoundingClientRect().right > el.closest(".planet-card").getBoundingClientRect().right).length,
+      notes: Array.from(document.querySelectorAll(".merged-row .also-in")).filter((el) => el.checkVisibility()).length,
+    })
+  `);
+  await send("Emulation.clearDeviceMetricsOverride");
+  assertEqual("Merged rows on a phone", narrow, { page: 360, outside: 0, notes: 4 });
+
+  // The checkbox works with its label and the Space key.
+  const label = await evalJs(`document.getElementById("mergeOverlaps").labels[0].textContent.trim()`);
+  assertEqual("Merge option label", label, "Merge overlapping screenshots");
+  await evalJs(`document.getElementById("mergeOverlaps").focus()`);
+  const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
+  await send("Input.dispatchKeyEvent", { type: "keyDown", text: " ", ...space });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...space });
+  const off = await evalJs(PAGE_STATE);
+  assertEqual("Scrolled container after pressing Space", [off.isChecked, off.total, off.warnings], [false, 16, []]);
+
+  // Clear switches merging on again and leaves nothing behind.
+  await evalJs(`document.getElementById("clearBtn").click()`);
+  const cleared = await evalJs(PAGE_STATE);
+  assertEqual("Merge option after Clear",
+    [cleared.isChecked, cleared.isOptionVisible, cleared.warnings, cleared.cards], [true, false, [], []]);
+
+  // The same file twice is a repeat even though its planet name is not visible.
+  const stacked = fixture("stacked-shipments.png");
+  const twice = await scanInPage(evalJs, [{ name: "a.png", file: stacked }, { name: "b.png", file: stacked }]);
+  assertEqual("Same file twice", [twice.total, twice.cards.map((card) => card.alsoIn), twice.warnings],
+    [2, [[], ["also in a.png", "also in a.png"]], []]);
+
+  // A stored Combat was replaced between these two views, so 9 different artifacts pass through a storage
+  // of 8. The upper row of the second view shows no pills and is not read. Both views show one carried card.
+  const changed = await scanInPage(evalJs, ["social-panel", "scrolled-qs"].map((name) =>
+    ({ name: `${name}.png`, file: fixture(`desktop-storage-${name}.png`) })));
+  assertEqual("Storage that changed", [changed.total, sumOf(changed.cards, (card) => card.rows)], [10, 14]);
+  if (changed.warnings.length !== 2 || !/Station: the contents seem to have changed/.test(changed.warnings[0]) ||
+      !/\(carried\): .*no total confirms/.test(changed.warnings[1])) {
+    throw new Error("Wrong warnings for the changed storage: " + JSON.stringify(changed.warnings));
+  }
+
+  // Nothing to merge, so no checkbox.
+  const single = await scanInPage(evalJs, [{ name: "a.png", file: container }]);
+  assertEqual("One screenshot", [single.total, single.isOptionVisible, single.warnings], [8, false, []]);
+
+  // Six shipments seen as rows 1-4 and rows 2-6. A seventh, of 8 tons, is scrolled out of both views.
+  const arrakis = path.join(PROJECT_ROOT, "samples", "23305_arrakis.png");
+  if (fs.existsSync(arrakis)) {
+    const cover = (y) => `context.fillStyle = "#1b1f22"; context.fillRect(31, ${y}, 790, ${1351 - y});`;
+    const edits = [
+      cover(1070),
+      `context.drawImage(canvas, 31, 650, 790, 700, 31, 510, 790, 700); ${cover(1210)}`,
+    ];
+    const withBars = (bars, views = edits) => views.map((edit, i) => ({ name: ["top.png", "bottom.png"][i], file: arrakis, edit: edit + bars[i] }));
+    const shots = withBars([0, 1].map(() => paintShipmentsBar(null)));
+    for (const order of [shots, [...shots].reverse()]) {
+      const state = await scanInPage(evalJs, order);
+      assertEqual("Scrolled Shipments", [state.total, sumOf(state.cards, (card) => card.rows)], [6, 9]);
+      if (state.warnings.length !== 1 || !/Arrakis: 8 tons may be missing/.test(state.warnings[0])) {
+        throw new Error("Expected one warning about missing tons: " + JSON.stringify(state.warnings));
+      }
+    }
+
+    // The same views with scrollbars. The first and the last of eight rows are in neither of them.
+    // Then with bars that put both views at the same place, which their artifacts contradict.
+    // Only the rows move, because the game keeps the panel and what shines through it in place.
+    const rowsOnly = edits.map((edit) => edit.replaceAll("31, ", "50, ").replaceAll("790, ", "760, "));
+    for (const [offsets, expected, warnings] of [
+      [[123, 263], [6, 9], [/Arrakis: 8 tons may be missing.*in rows 1, 8 of the list/]],
+      [[123, 123], [6, 9], [/scrollbars and the artifacts do not agree/, /8 tons may be missing/]],
+    ]) {
+      const state = await scanInPage(evalJs, withBars(offsets.map((offset) => paintShipmentsBar(offset, 8)), rowsOnly));
+      assertEqual(`Shipments scrolled to ${offsets}`, [state.total, sumOf(state.cards, (card) => card.rows)], expected);
+      if (state.warnings.length !== warnings.length || !warnings.every((re, i) => re.test(state.warnings[i]))) {
+        throw new Error(`Wrong warnings for Shipments scrolled to ${offsets}: ` + JSON.stringify(state.warnings));
+      }
+    }
+
+    // The same two views of planets with other names. Only equal names are merged.
+    const named = (...names) => shots.map((shot, i) => ({ ...shot, edit: shot.edit + paintName(names[i]) }));
+    for (const names of [["Arrakis 1", "Arrakis 11"], ["Arrakis I", "Arrakis II"], ["Arrakis", "Arrakis I"]]) {
+      const apart = await scanInPage(evalJs, named(...names));
+      assertEqual(`Shipments of ${names.join(" and ")}`, [apart.total, apart.isOptionVisible, apart.warnings], [9, false, []]);
+    }
+    const accented = await scanInPage(evalJs, named("\u00c9lan", "\u00c9lan"));
+    assertEqual("Shipments of a name without a key", [accented.total, accented.isOptionVisible], [9, false]);
+    if (accented.warnings.length !== 1 || !/may repeat/.test(accented.warnings[0])) {
+      throw new Error("Expected a warning about a possible repeat: " + JSON.stringify(accented.warnings));
+    }
+    const merged = await scanInPage(evalJs, named("Homeworld", "Homeworld"));
+    assertEqual("Scrolled Shipments of a plain name", [merged.total, sumOf(merged.cards, (card) => card.rows)], [6, 9]);
+
+    // Switching merging writes a new post, like the other format options do. That is not a hand edit.
+    const copies = await evalJs(`
+      (async () => {
+        const copies = [];
+        Object.defineProperty(window, "umami", {
+          configurable: true, get: () => ({ track: (event, data) => { copies.push([event, data?.edited]); } }), set() {},
+        });
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
+        const byId = (id) => document.getElementById(id);
+        const copy = async () => {
+          byId("copyBtn").click();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        };
+        byId("mergeOverlaps").click();
+        await copy();
+        byId("discordOutput").value += " edited";
+        await copy();
+        byId("mergeOverlaps").click();
+        await copy();
+        return copies;
+      })()
+    `);
+    assertEqual("Copies around switching merging", copies, [false, true, false].map((edited) => ["discord_post_copied", edited]));
+  }
+  console.log("MERGE OPTION CHECK OK");
+}
+
 async function run() {
   try {
+    const dedupeFailures = checkDedupe();
+    if (dedupeFailures.length) throw new Error("Dedupe cases failed:\n" + dedupeFailures.join("\n"));
     const target = await waitForPageTarget();
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((res, rej) => {
@@ -228,7 +818,7 @@ async function run() {
         title: c.querySelector(".planet-title")?.textContent,
         meta: c.querySelector(".planet-meta")?.textContent,
         rows: Array.from(c.querySelectorAll("tbody tr")).map(tr =>
-          Array.from(tr.querySelectorAll("td")).map(td => td.textContent.trim())
+          Array.from(tr.querySelectorAll("td:not(.also-in)")).map(td => td.textContent.trim())
         )
       }))
     `);
@@ -245,6 +835,7 @@ async function run() {
     if (!finalStatus.startsWith("Done")) {
       throw new Error(`Expected Done status, got: "${finalStatus}"`);
     }
+    await checkMergedSamples(evalJs);
     await evalJs(`
       (() => {
         const format = document.getElementById("style");
@@ -649,11 +1240,15 @@ async function run() {
         return artifacts.map((a) => [a.type, a.qs_polarity, a.qs_tech, a.level, a.boost_pct]);
       })()
     `);
-    const expectedBrightFaded = [["Shield", 11, 358], ["Drone", 11, 358]];
+    const expectedBrightFaded = [
+      ["Shield", "Light", "Mirror Shield", 11, 358],
+      ["Drone", "Light", "Decoy Drone", 11, 358],
+    ];
     if (brightFadedRows.length !== expectedBrightFaded.length || brightFadedRows.some((row, i) => {
       const [type, polarity, tech, level, boost] = row;
-      const [wantType, wantLevel, wantBoost] = expectedBrightFaded[i];
-      return type !== wantType || level !== wantLevel || boost !== wantBoost || polarity === "Dark";
+      const [wantType, wantPolarity, wantTech, wantLevel, wantBoost] = expectedBrightFaded[i];
+      const badgeOk = polarity == null || (polarity === wantPolarity && tech === wantTech);
+      return type !== wantType || level !== wantLevel || boost !== wantBoost || !badgeOk;
     })) {
       throw new Error(`Bright faded Light badges misread: ${JSON.stringify(brightFadedRows)}`);
     }
@@ -677,37 +1272,6 @@ async function run() {
         })()
       `);
       if (planet !== "1a - Arrakis") throw new Error(`Wrong planet for ${name} at ${scale}x: ${planet}`);
-    }
-
-    // Players can give a planet any name, so paint some over a real one. A blank line must not give a name.
-    const arrakisPng = fs.readFileSync(path.join(PROJECT_ROOT, "samples", "23304_arrakis_1.png")).toString("base64");
-    const planetNames = ["Homeworld", "luna", "Base 42", "Arrakis 1", "X-17/b", "The Great Hydrogen Farm", ""];
-    const paintedPlanets = await evalJs(`
-      (async () => {
-        const { loadQsTemplates, scanScreenshotFile } = await import("./scanner.js?planet");
-        const templates = await loadQsTemplates();
-        const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64,${arrakisPng}")).blob());
-        const planets = [];
-        for (const name of ${JSON.stringify(planetNames)}) {
-          const canvas = document.createElement("canvas");
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(bitmap, 0, 0);
-          ctx.drawImage(bitmap, 180, 310, 504, 14, 180, 324, 504, 48); // panel background over the old name
-          ctx.fillStyle = "rgb(98, 143, 163)";
-          ctx.font = "30px Arial";
-          ctx.textAlign = "center";
-          ctx.fillText(name, 432, 359);
-          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-          const file = new File([blob], "planet.png", { type: "image/png" });
-          planets.push((await scanScreenshotFile(file, templates, { includeDebug: false })).planet);
-        }
-        return planets;
-      })()
-    `);
-    if (JSON.stringify(paintedPlanets) !== JSON.stringify(planetNames.map((name) => name || null))) {
-      throw new Error(`Wrong painted planet names: ${JSON.stringify(paintedPlanets)}`);
     }
 
     // No storage screenshot with a yellow artifact exists, so paste a Shipments Transport hexagon
@@ -1238,12 +1802,12 @@ async function run() {
       (async () => {
         const cache = await caches.open("precache-test");
         const urls = performance.getEntriesByType("resource").map((e) => e.name)
-          .filter((u) => u.startsWith(location.origin) && /scanner\\.js|qs_icons/.test(u));
+          .filter((u) => u.startsWith(location.origin) && /(scanner|dedupe)\\.js|qs_icons/.test(u));
         const sw = await (await fetch("./sw.js")).text();
         await new Function("self", "caches", sw + "; return cacheShell();")(
           { addEventListener() {} }, { open: async () => cache });
-        const missing = sw.includes(document.querySelector('script[type="module"]').textContent.match(/scanner\\.js\\?v=\\d+/)[0])
-          ? [] : ["sw.js scanner version"];
+        const missing = document.querySelector('script[type="module"]').textContent.match(/(scanner|dedupe)\\.js\\?v=\\d+/g)
+          .filter((src) => !sw.includes(src)).map((src) => "sw.js entry for " + src);
         for (const url of urls) if (!(await cache.match(url))) missing.push(url);
         await caches.delete("precache-test");
         return urls.length >= 15 ? missing : ["only saw " + urls.join(", ")];
@@ -1308,6 +1872,11 @@ async function run() {
       }
     }
 
+    await checkHeadersAndUncertainty(evalJs);
+    await checkPlanetNames(evalJs);
+    await checkScrollbars(evalJs);
+    await checkMergeOption(evalJs, send);
+    await checkScrolledStorage(evalJs);
     console.log("\nALL SCANNER E2E ASSERTIONS PASSED!");
 
     ws.close();
