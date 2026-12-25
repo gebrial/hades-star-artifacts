@@ -401,7 +401,7 @@
           <li><strong>Planet Shipments:</strong> Reads artifact type (Weapon, Shield, Combat, Drone, Miner, Transport), level (verified against tonnage for Levels 1–12), boost %, and Light/Dark Quantum Star (QS) boosted tech.</li>
           <li><strong>Artifact Storage Station:</strong> Reads stored artifact cards (including scrolled rows), level badges, boost %, and Light/Dark QS tech badges.</li>
           <li><strong>Looking for:</strong> Pick artifact types or Light/Dark QS boosts you want. They are listed as WTB, and matching artifacts of yours are left out of WTS. The level and boost limits only describe what you want from others. Your picks are saved in this browser.</li>
-          <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scans (screen type, screenshot count, duration, unrecognised QS boosts, how screenshots were added, whether the installed app was used, and where a failure happened), app installs, failed shares, misread reports, and copies with the post options used. Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
+          <li><strong>Privacy:</strong> Screenshot processing and Discord message generation run locally in your browser. The public site uses Umami to measure page visits, scans (screen type, screenshot count, duration, unrecognised QS boosts, how screenshots were added, whether the installed app was used, and where a failure happened), app installs, failed shares, misread reports, and copies of the post (by button, copy, cut or drag, the post options used, and whether the text was edited). Screenshots, filenames, OCR text, and Discord message contents stay on your device.</li>
           <li><strong>Discord-ready formats:</strong> Switch instantly between Scannable (color-coded emoji list), Table (aligned columns), and Compact (1 line per level).</li>
         </ul>
       </details>
@@ -556,6 +556,7 @@
     let queuedFiles = [];
     const fileSources = new WeakMap(); // how each file was added: picker, drop, paste or share
     let lastAggregated = null;
+    let generatedPost = ""; // the post before any hand edits
     let lastScanResults = [];
     let qsTemplates = [];
     let isScanning = false;
@@ -811,6 +812,7 @@
         serverTechEmojis: techEmojisEl.value === "server",
         includeCredit: includeCreditEl.checked,
       });
+      generatedPost = discordOutput.value;
     }
 
     const updateFormat = () => {
@@ -1037,18 +1039,56 @@
       setTimeout(() => (reportBtn.textContent = orig), 2200);
     });
 
+    const postEdited = () => discordOutput.value !== generatedPost;
+
+    function trackCopy(method, edited = postEdited()) {
+      const { types, boosts } = currentPicks();
+      void trackUsage("discord_post_copied", {
+        method,
+        edited,
+        style: styleEl.value,
+        tech_emojis: techEmojisEl.disabled ? "not_used" : techEmojisEl.value, // tables have no tech emojis
+        tool_link: includeCreditEl.checked,
+        looking_for: types.length + boosts.length > 0,
+      });
+    }
+
+    // Copying by keyboard or menu. The button's fallback also fires this event, but tracks itself.
+    let buttonCopying = false;
+    // How much of the post is selected: "whole", "part" or null
+    function postSelection() {
+      const { value, selectionStart, selectionEnd } = discordOutput;
+      if (selectionStart === selectionEnd) return null;
+      return value.slice(selectionStart, selectionEnd).trim() === value.trim() ? "whole" : "part";
+    }
+    discordOutput.addEventListener("copy", () => {
+      const selected = postSelection();
+      if (selected && !buttonCopying) trackCopy(selected === "whole" ? "manual" : "manual_part");
+    });
+    // Cutting only part of the post is normal editing, so it does not count
+    discordOutput.addEventListener("cut", () => {
+      if (postSelection() === "whole") trackCopy("cut");
+    });
+
+    // Dragging the post out to another window. A drop inside this page is just moving text around.
+    // The browser may remove dragged text from the box, so check the post when the drag starts.
+    let postDrag = null;
+    discordOutput.addEventListener("dragstart", () => {
+      const selected = postSelection();
+      postDrag = selected && { method: selected === "whole" ? "drag" : "drag_part", edited: postEdited() };
+    });
+    window.addEventListener("drop", () => { postDrag = null; }, true);
+    discordOutput.addEventListener("dragend", (e) => {
+      if (postDrag && e.dataTransfer?.dropEffect !== "none") trackCopy(postDrag.method, postDrag.edited);
+      postDrag = null;
+    });
+
     copyBtn.addEventListener("click", async () => {
       const orig = copyBtn.textContent;
+      buttonCopying = true;
       const copied = await copyToClipboard(discordOutput.value, discordOutput);
-      if (copied) {
-        const { types, boosts } = currentPicks();
-        void trackUsage("discord_post_copied", {
-          style: styleEl.value,
-          tech_emojis: techEmojisEl.disabled ? "not_used" : techEmojisEl.value, // tables have no tech emojis
-          tool_link: includeCreditEl.checked,
-          looking_for: types.length + boosts.length > 0,
-        });
-      }
+      buttonCopying = false;
+      if (copied) trackCopy("button");
       copyBtn.textContent = copied ? "Copied!" : "Press Ctrl+C to copy";
       setTimeout(() => (copyBtn.textContent = orig), 1800);
     });

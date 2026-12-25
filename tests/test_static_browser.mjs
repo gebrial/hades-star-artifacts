@@ -276,8 +276,67 @@ async function run() {
     await sleep(100);
     await expectTracked("report and copy", [
       ["misread_reported", { screen: "mixed" }],
-      ["discord_post_copied", { style: "table", tech_emojis: "not_used", tool_link: false, looking_for: false }],
+      ["discord_post_copied", {
+        method: "button", edited: false, style: "table", tech_emojis: "not_used", tool_link: false, looking_for: false,
+      }],
     ]);
+    // Real Ctrl+C presses on the post, whole and in part, then the button's fallback after a hand edit
+    const pressCopy = async (command = "copy") => {
+      const letter = command === "cut" ? "x" : "c";
+      const key = { key: letter, code: `Key${letter.toUpperCase()}`, windowsVirtualKeyCode: letter.toUpperCase().charCodeAt(0), modifiers: 2 };
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", commands: [command], ...key });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+      await sleep(100);
+    };
+    const expectCopy = async (method, edited) => {
+      const events = (await takeTracked()).map(([event, data]) => [event, data.method, data.edited]);
+      if (JSON.stringify(events) !== JSON.stringify([["discord_post_copied", method, edited]])) {
+        throw new Error(`Expected one ${method} copy, got ${JSON.stringify(events)}`);
+      }
+    };
+    await evalJs('discordOutput.focus(); discordOutput.select()');
+    await pressCopy();
+    await expectCopy("manual", false);
+    await evalJs("discordOutput.setSelectionRange(0, 5)");
+    await pressCopy();
+    await expectCopy("manual_part", false);
+    await pressCopy("cut");
+    await expectTracked("cutting part of the post", []);
+    await evalJs('style.dispatchEvent(new Event("change")); discordOutput.select()');
+    await pressCopy("cut");
+    await expectCopy("cut", false);
+    if (await evalJs("discordOutput.value")) throw new Error("Cutting the post did not empty the box");
+    await evalJs('style.dispatchEvent(new Event("change"))');
+
+    // Drag events are simulated, because headless Chrome has no other window to drop on
+    const dragPost = (end, dropEffect, dropInside) => evalJs(`
+      (() => {
+        discordOutput.setSelectionRange(0, ${end});
+        const fire = (type, dropEffect) => {
+          const dataTransfer = new DataTransfer();
+          if (dropEffect) Object.defineProperty(dataTransfer, "dropEffect", { value: dropEffect }); // read-only here
+          discordOutput.dispatchEvent(new DragEvent(type, { bubbles: true, dataTransfer }));
+        };
+        fire("dragstart");
+        if (${dropInside}) fire("drop");
+        fire("dragend", "${dropEffect}");
+      })()
+    `);
+    await dragPost("discordOutput.value.length", "copy", false);
+    await expectCopy("drag", false);
+    await dragPost("5", "move", false);
+    await expectCopy("drag_part", false);
+    await dragPost("5", "none", false);
+    await dragPost("5", "move", true);
+    await expectTracked("cancelled and internal drags", []);
+    await evalJs(`
+      navigator.clipboard.writeText = async () => { throw new Error("blocked"); };
+      discordOutput.value += " edited";
+    `);
+    await send("Runtime.evaluate", { expression: "copyBtn.click()", userGesture: true });
+    await sleep(100);
+    await expectCopy("button", true);
+    await evalJs('style.dispatchEvent(new Event("change"))'); // regenerates the post
     const transportRows = Array.from({ length: 2 }, () => ["Transport", "Lvl 11", "+358%", "\u2014"]);
     const desktopStorageRows = ["Combat", "Combat", "Weapon", "Weapon", "Combat", "Weapon", "Combat", "Miner"]
       .map((type) => [type, "Lvl 11", "+358%", "\u2014"]);
